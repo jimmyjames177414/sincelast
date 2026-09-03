@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sincelast"
+version = "0.1.0"
+description = "Tell a coding agent what changed underneath it, before it acts. Read-dependency invalidation for independently-launched Claude Code and Codex sessions."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "jimmyjames177414" }]
+keywords = ["claude-code", "codex", "ai-agents", "coherence", "stale-context", "developer-tools"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11", "psutil>=5.9"]
+liveness = ["psutil>=5.9"]
+
+[project.urls]
+Homepage = "https://github.com/jimmyjames177414/sincelast"
+Issues = "https://github.com/jimmyjames177414/sincelast/issues"
+
+[project.scripts]
+sincelast = "sincelast.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sincelast"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "live: touches the real machine or a provider CLI; skipped in CI",
+  "slow: takes more than a second",
+]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src/sincelast"]
+
+[[tool.mypy.overrides]]
+module = ["psutil.*"]
+ignore_missing_imports = true
