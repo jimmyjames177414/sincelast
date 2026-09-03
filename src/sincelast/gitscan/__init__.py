@@ -2,40 +2,31 @@
 
 Every git invocation must carry ``--no-optional-locks``. This runs beside live agents and
 potentially on every consequential tool call; contending for ``index.lock`` would make it
-harmful rather than merely slow.
+harmful rather than merely slow. That is enforced in ``gitcmd``, which is the only module
+here that starts a process, and which rejects any subcommand outside a read-only allowlist
+before one is started.
+
+The four public functions are unchanged in shape; the bodies live in ``repo``, ``revision``
+and ``changes``. Four names beyond them are exported because layers above need them:
+``REPO_RESOURCE_PATH`` and ``repo_resource`` address the repository itself, whose revision
+is the HEAD commit and whose change is the base-moved signal, and the two exceptions are
+how an unreadable repository is surfaced instead of being rendered as "nothing changed".
 """
 
 from __future__ import annotations
 
-from ..config import Config
-from ..model import Change, Resource, Revision
+from .changes import changes_since
+from .gitcmd import GitUnavailable, GitWriteRefused
+from .repo import REPO_RESOURCE_PATH, repo_resource, repo_root_for, resource_for
+from .revision import current_revision
 
-__all__ = ["changes_since", "current_revision", "repo_root_for", "resource_for"]
-
-
-def repo_root_for(path: str) -> str | None:
-    """Canonical repository root containing ``path``, or None."""
-    raise NotImplementedError
-
-
-def resource_for(repo_root: str, absolute_path: str) -> Resource | None:
-    raise NotImplementedError
-
-
-def current_revision(config: Config, resource: Resource) -> Revision | None:
-    """The resource's revision right now.
-
-    Must reflect **uncommitted** content: the stale-context problem lives almost entirely
-    in the working tree, so a commit sha alone is the wrong answer.
-    """
-    raise NotImplementedError
-
-
-def changes_since(config: Config, repo_root: str, known: dict[str, Revision]) -> list[Change]:
-    """Resources whose revision differs from ``known``.
-
-    Needs no hooks and no cooperation from the peer, which is what makes a peer with no
-    hook surface still visible as a writer. Attribution is best-effort; an unattributed
-    change still invalidates.
-    """
-    raise NotImplementedError
+__all__ = [
+    "REPO_RESOURCE_PATH",
+    "GitUnavailable",
+    "GitWriteRefused",
+    "changes_since",
+    "current_revision",
+    "repo_resource",
+    "repo_root_for",
+    "resource_for",
+]

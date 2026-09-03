@@ -1,0 +1,518 @@
+"""The command line.
+
+The contract under test is small and load-bearing: every command runs against the bundled
+fixture with no store and no repository; exit codes mean what the documentation says they
+mean, so ``sincelast check`` can sit in a pre-commit hook; a missing or broken layer degrades
+the answer rather than producing a traceback; and nothing is written to disk without asking.
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import io
+import json
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import sincelast.cli as cli
+
+# Imported by name, never as ``from sincelast.cli import main``: the package attribute
+# ``cli.main`` is the public *function*, and this is the *module* beside it.
+main_module = importlib.import_module("sincelast.cli.main")
+
+DEMO_COMMANDS: tuple[tuple[str, ...], ...] = (
+    ("check",),
+    ("check", "--action", "commit"),
+    ("check", "--action", "merge"),
+    ("check", "--action", "deploy"),
+    ("check", "--action", "migrate"),
+    ("check", "--action", "delete"),
+    ("diff",),
+    ("status",),
+    ("doctor",),
+    ("install",),
+    ("decisions", "list"),
+    ("lease", "list"),
+    ("events",),
+    ("events", "--since", "5"),
+    ("export", "--format", "rollcall"),
+)
+
+
+def run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main_module.main(list(argv), stdout=out, stderr=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Never touch the developer's own event log while testing."""
+    home = tmp_path / "state"
+    monkeypatch.setenv("SINCELAST_HOME", str(home))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    return home
+
+
+# ------------------------------------------------------------------ every command runs
+
+
+@pytest.mark.parametrize("argv", DEMO_COMMANDS, ids=lambda a: " ".join(a))
+def test_every_command_runs_against_the_demo(argv: Sequence[str]) -> None:
+    code, out, err = run("--demo", *argv)
+    assert code in (0, 2), err
+    assert out.strip()
+    assert "Traceback" not in out + err
+
+
+@pytest.mark.parametrize("argv", DEMO_COMMANDS, ids=lambda a: " ".join(a))
+def test_every_read_command_emits_json(argv: Sequence[str]) -> None:
+    code, out, err = run("--demo", "--json", *argv)
+    assert code in (0, 2), err
+    parsed = json.loads(out)
+    assert parsed is not None
+
+
+@pytest.mark.parametrize("argv", DEMO_COMMANDS, ids=lambda a: " ".join(a))
+def test_json_output_is_never_coloured(argv: Sequence[str]) -> None:
+    _, out, _ = run("--demo", "--json", *argv)
+    assert "\033[" not in out
+
+
+def test_demo_is_accepted_before_or_after_the_subcommand() -> None:
+    """argparse subparsers overwrite the parent namespace unless the parent's defaults are
+    suppressed; both orders have to work or `sincelast --demo diff` silently runs live."""
+    before = run("--demo", "diff")
+    after = run("diff", "--demo")
+    assert before[1] == after[1]
+    assert "DEMO DATA" in before[1]
+
+
+def test_a_live_command_carries_no_demo_banner() -> None:
+    _, out, _ = run("diff")
+    assert "DEMO DATA" not in out
+
+
+def test_no_subcommand_prints_help() -> None:
+    code, out, _ = run()
+    assert code == 0
+    assert "usage: sincelast" in out
+
+
+# ------------------------------------------------------------------ exit codes
+
+
+def test_findings_exit_two_so_a_pre_commit_hook_can_use_it() -> None:
+    assert run("--demo", "check")[0] == 2
+    assert run("--demo", "diff")[0] == 2
+
+
+def test_a_clean_check_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from conftest import make_check
+
+    monkeypatch.setattr(main_module.demo_module, "demo_check", make_check)
+    assert run("--demo", "check")[0] == 0
+    assert run("--demo", "diff")[0] == 0
+
+
+def test_a_usage_error_exits_one_not_argparses_two() -> None:
+    """argparse uses 2 for a usage error; this project reserves 2 for 'needs attention'."""
+    assert run("bogus-command")[0] == 1
+    assert run("export")[0] == 1
+    assert run("check", "--action", "not-an-action")[0] == 1
+    assert run("lease")[0] == 0  # bare `lease` lists
+
+
+def test_help_and_version_exit_zero() -> None:
+    for argv in (["--help"], ["--version"], ["check", "--help"]):
+        code, _, _ = run(*argv)
+        assert code == 0
+
+
+def test_doctor_exits_two_when_hooks_are_not_proven() -> None:
+    """A coherence tool that is silently not running is worse than none."""
+    code, out, _ = run("--demo", "doctor")
+    assert code == 2
+    assert "HOOKS NOT PROVEN" in out
+
+
+def test_doctor_exits_zero_when_hooks_are_proven(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        main_module.demo_module, "demo_doctor", lambda: (True, ["PostToolUse[Read] fired 12 times"])
+    )
+    code, out, _ = run("--demo", "doctor")
+    assert code == 0
+    assert "HOOKS FIRING" in out
+
+
+# ------------------------------------------------------------------ degradation
+
+
+def _break_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sincelast.core as core
+
+    def explode(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("unable to open database file")
+
+    monkeypatch.setattr(core, "open_store", explode)
+
+
+@pytest.mark.parametrize("command", ["check", "diff", "status", "events", "decisions"])
+def test_a_broken_store_degrades_rather_than_crashing(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    _break_store(monkeypatch)
+    code, out, err = run(command)
+    assert code in (0, 2), err
+    assert "Traceback" not in out + err
+    assert "unable to open database file" in out
+
+
+def test_a_degraded_check_never_claims_coherent(monkeypatch: pytest.MonkeyPatch) -> None:
+    _break_store(monkeypatch)
+    _, out, _ = run("check")
+    assert "COHERENT" not in out
+    assert "UNVERIFIED" in out
+    assert "DEGRADED" in out
+
+
+def test_a_degraded_check_still_reports_the_suppressed_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _break_store(monkeypatch)
+    _, out, _ = run("diff")
+    assert "0 peer events suppressed as irrelevant" in out
+
+
+def test_a_broken_git_layer_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sincelast.gitscan as gitscan
+
+    def explode(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("git is not on PATH")
+
+    monkeypatch.setattr(gitscan, "repo_root_for", explode)
+    code, out, err = run("status")
+    assert code == 0, err
+    assert "Traceback" not in out + err
+    assert os.getcwd() in out
+
+
+def test_an_unexpected_exception_becomes_a_message_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def explode(*args: object, **kwargs: object) -> int:
+        raise ValueError("something nobody predicted")
+
+    monkeypatch.setitem(main_module.COMMANDS, "status", explode)
+    code, out, err = run("status")
+    assert code == 1
+    assert "Traceback" not in out + err
+    assert "something nobody predicted" in err
+
+
+# ------------------------------------------------------------------ nothing written silently
+
+
+def test_install_prints_and_never_writes(tmp_path: Path) -> None:
+    project = tmp_path / "web-api"
+    (project / ".claude").mkdir(parents=True)
+    code, out, _ = run("install", "--repo", str(project))
+    assert code == 0
+    assert "sincelast hook" in out
+    assert "PostToolUse" in out
+    assert not list((project / ".claude").iterdir()), "install must not create settings"
+    assert "changed nothing" in out
+
+
+def test_install_never_registers_a_wildcard_matcher() -> None:
+    """A hook configured with matcher '*' produced nothing across hundreds of tool calls in
+    a live session while others in the same file fired normally."""
+    settings = main_module.HOOK_SETTINGS["hooks"]
+    matchers = [
+        entry.get("matcher")
+        for entries in settings.values()
+        for entry in entries
+        if "matcher" in entry
+    ]
+    assert matchers
+    assert "*" not in matchers
+    assert all(m and m != "*" for m in matchers)
+
+
+def test_install_tells_you_to_prove_it_afterwards() -> None:
+    _, out, _ = run("install")
+    assert "sincelast doctor" in out
+
+
+def test_reset_refuses_in_demo_mode() -> None:
+    code, _, err = run("--demo", "reset")
+    assert code == 1
+    assert "read-only" in err
+
+
+def test_reset_says_so_when_there_is_nothing_to_delete(isolated_state: Path) -> None:
+    code, out, _ = run("reset", "--yes")
+    assert code == 0
+    assert "nothing to delete" in out
+    assert not isolated_state.exists()
+
+
+def test_reset_will_not_delete_without_confirmation(
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolated_state.mkdir(parents=True)
+    (isolated_state / "events.db").write_text("data")
+    monkeypatch.setattr(main_module.sys, "stdin", io.StringIO(""))
+    code, _, err = run("reset")
+    assert code == 1
+    assert "--yes" in err
+    assert (isolated_state / "events.db").exists()
+
+
+def test_reset_deletes_when_confirmed(isolated_state: Path) -> None:
+    isolated_state.mkdir(parents=True)
+    (isolated_state / "events.db").write_text("data")
+    code, out, _ = run("reset", "--yes")
+    assert code == 0
+    assert "deleted" in out
+    assert not isolated_state.exists()
+
+
+@pytest.mark.parametrize("dangerous", ["home", "root"])
+def test_reset_refuses_a_directory_that_is_obviously_not_ours(
+    monkeypatch: pytest.MonkeyPatch, dangerous: str
+) -> None:
+    target = Path.home() if dangerous == "home" else Path(Path.home().resolve().anchor)
+    monkeypatch.setenv("SINCELAST_HOME", str(target))
+    code, _, err = run("reset", "--yes")
+    assert code == 1
+    assert "refusing to delete" in err
+
+
+def test_write_commands_refuse_demo_mode() -> None:
+    for argv in (
+        ["--demo", "decisions", "add", "no", "--scope", "src/**"],
+        ["--demo", "lease", "acquire", "db-migration"],
+        ["--demo", "lease", "release", "db-migration"],
+    ):
+        code, _, err = run(*argv)
+        assert code == 1
+        assert "read-only" in err
+
+
+def test_a_decision_needs_text_and_a_scope() -> None:
+    assert run("decisions", "add", "text", "--scope")[0] == 1
+    code, _, err = run("decisions", "add", "some", "text")
+    assert code == 1
+    assert "--scope" in err
+
+
+def test_a_write_that_cannot_be_recorded_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Silence is right for a read that degrades and wrong for a write that did not land."""
+    _break_store(monkeypatch)
+    code, out, err = run("decisions", "add", "no caching", "--scope", "src/auth/**")
+    assert code == 1
+    assert "error" in err
+    assert out.strip() == ""
+
+
+# ------------------------------------------------------------------ output shape
+
+
+def test_export_emits_a_json_array_of_activity_events() -> None:
+    _, out, _ = run("--demo", "export", "--format", "rollcall")
+    rows = json.loads(out)
+    assert isinstance(rows, list)
+    assert rows
+    for row in rows:
+        assert set(row) == {"at", "kind", "subject", "detail", "source"}
+
+
+def test_check_json_is_the_models_own_serialisation() -> None:
+    _, out, _ = run("--demo", "--json", "check")
+    payload = json.loads(out)
+    assert payload["coherent"] is False
+    assert payload["worst"] == "HIGH"
+    assert payload["suppressed"] == 28
+    assert len(payload["degraded"]) == 1
+    assert payload["action"] == "edit"
+
+
+def test_the_action_reaches_the_rendered_check() -> None:
+    _, out, _ = run("--demo", "check", "--action", "migrate")
+    assert "migrate" in out
+    _, payload, _ = run("--demo", "--json", "check", "--action", "migrate")
+    assert json.loads(payload)["action"] == "migrate"
+
+
+def test_status_reports_agents_dependencies_and_intents() -> None:
+    _, out, _ = run("--demo", "status")
+    assert "AGENTS" in out
+    assert "DEPENDENCIES" in out
+    assert "WRITE INTENTS" in out
+    assert "claude/web-api" in out
+    assert "codex/payments" in out
+    assert "src/auth.ts" in out
+
+
+def test_status_json_carries_the_typed_objects() -> None:
+    _, out, _ = run("--demo", "--json", "status")
+    payload = json.loads(out)
+    assert payload["demo"] is True
+    assert len(payload["agents"]) == 2
+    assert payload["dependencies"][0]["resource"]["path"] == "src/auth.ts"
+    assert payload["write_intents"][0]["ttl_s"] == 900.0
+
+
+def test_events_since_filters_by_seq() -> None:
+    _, everything, _ = run("--demo", "--json", "events")
+    _, tail, _ = run("--demo", "--json", "events", "--since", "10")
+    assert len(json.loads(tail)) < len(json.loads(everything))
+    assert all(e["seq"] > 10 for e in json.loads(tail))
+
+
+def test_limit_shows_the_worst_and_counts_the_rest() -> None:
+    _, out, _ = run("--demo", "diff", "--limit", "1")
+    assert "... and 1 more invalidation" in out
+
+
+def test_no_colour_when_not_a_tty() -> None:
+    _, out, _ = run("--demo", "diff")
+    assert "\033[" not in out
+
+
+def test_no_color_flag_and_env_are_both_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = main_module.build_parser().parse_args(["--no-color", "diff"])
+
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    assert main_module._use_color(args, Tty()) is False
+    plain = main_module.build_parser().parse_args(["diff"])
+    assert main_module._use_color(plain, Tty()) is True
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main_module._use_color(plain, Tty()) is False
+
+
+def test_output_survives_a_console_that_cannot_encode_it() -> None:
+    """Windows consoles still default to cp1252 in places; a warning that raises instead of
+    printing is a warning that never arrives."""
+
+    class Ascii(io.StringIO):
+        encoding = "ascii"
+
+        def write(self, text: str) -> int:
+            text.encode("ascii")  # raises if anything non-ASCII slipped through
+            return super().write(text)
+
+    out = Ascii()
+    code = main_module.main(["--demo", "diff"], stdout=out, stderr=io.StringIO())
+    assert code == 2
+    assert "WHAT CHANGED SINCE YOU LAST ACTED" in out.getvalue()
+
+
+# ------------------------------------------------------------------ the hook subcommand
+
+
+def test_hook_subcommand_reads_stdin_and_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from conftest import CLAUDE_READ_PAYLOAD
+
+    monkeypatch.setattr(main_module.sys, "stdin", io.StringIO(json.dumps(CLAUDE_READ_PAYLOAD)))
+    from sincelast.cli import hook
+
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(CLAUDE_READ_PAYLOAD)))
+    assert run("hook")[0] == 0
+
+
+def test_hook_subcommand_exits_zero_on_garbage(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sincelast.cli import hook
+
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO("}{"))
+    assert run("hook")[0] == 0
+
+
+# ------------------------------------------------------------------ the declared contract
+
+
+def test_the_public_signatures_are_the_ones_the_contract_declares() -> None:
+    """These four are the layer's whole public surface and other layers may call them."""
+    assert str(inspect.signature(cli.main)) == "(argv: 'Sequence[str] | None' = None) -> 'int'"
+    for name in ("render_check", "render_diff"):
+        assert (
+            str(inspect.signature(getattr(cli, name)))
+            == "(check: 'object', *, color: 'bool' = True) -> 'str'"
+        )
+    assert (
+        str(inspect.signature(cli.export_rollcall_events))
+        == "(events: 'Sequence[object]') -> 'list[dict[str, object]]'"
+    )
+    assert sorted(cli.__all__) == [
+        "export_rollcall_events",
+        "main",
+        "render_check",
+        "render_diff",
+    ]
+
+
+def test_the_public_functions_delegate_to_the_real_ones() -> None:
+    from sincelast.cli import demo as demo_mod
+
+    check = demo_mod.demo_check()
+    assert cli.render_check(check, color=False).startswith("NEEDS ATTENTION")
+    assert cli.render_diff(check, color=False).startswith("WHAT CHANGED SINCE YOU LAST ACTED")
+    rows = cli.export_rollcall_events(demo_mod.demo_events())
+    assert rows and set(rows[0]) == {"at", "kind", "subject", "detail", "source"}
+
+
+def test_the_public_main_survives_the_submodule_of_the_same_name() -> None:
+    """``cli/main.py`` and the package attribute ``cli.main`` collide: importing the
+    submodule binds it onto the package, so a lazily-imported delegate would replace the
+    public function with a module on the first call and raise on the second."""
+    importlib.import_module("sincelast.cli.main")
+    assert callable(cli.main)
+    assert cli.main(["--version"]) == 0
+    assert cli.main(["--version"]) == 0
+    assert callable(cli.main)
+
+
+def test_the_console_script_entry_point_resolves() -> None:
+    text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'sincelast = "sincelast.cli:main"' in text
+    assert callable(cli.main)
+    assert isinstance(cli.main(["--version"]), int)
+
+
+def test_importing_the_cli_does_not_import_the_other_layers() -> None:
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys, sincelast.cli;"
+        "print([m for m in ('sincelast.core','sincelast.gitscan',"
+        "'sincelast.relevance','sincelast.providers') if m in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
+
+
+def test_help_lists_every_command(capsys: pytest.CaptureFixture[str]) -> None:
+    # argparse's own --help action writes to sys.stdout, not to the stream `run` passes in.
+    assert run("--help")[0] == 0
+    printed = capsys.readouterr().out
+    for command in main_module.COMMANDS:
+        assert command in printed
+
+
+def test_no_command_handler_is_missing_from_the_parser() -> None:
+    parser = main_module.build_parser()
+    actions: list[Any] = [a for a in parser._subparsers._group_actions if hasattr(a, "choices")]
+    declared = set(actions[0].choices)
+    assert declared == set(main_module.COMMANDS)

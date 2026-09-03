@@ -1,4 +1,9 @@
-"""Layer 2 -- event store, daemon and coherence state. OWNER: implementation agent 2."""
+"""Layer 2 -- event store and coherence state. OWNER: implementation agent 2.
+
+No daemon, by decision rather than by omission: hook processes open the store and append
+directly, the CLI opens it and reads. See ``store.py`` for why, and ``schema.py`` for the
+concurrency properties that make it possible.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +12,21 @@ from collections.abc import Iterable, Sequence
 from ..config import Config
 from ..events import Event
 from ..model import Observation, WriteIntent
+from .liveness import Liveness, is_alive, is_dead, probe, psutil_available
+from .state import AgentState, ProjectedState, project_state
 
-__all__ = ["EventStore", "open_store"]
+__all__ = [
+    "AgentState",
+    "EventStore",
+    "Liveness",
+    "ProjectedState",
+    "is_alive",
+    "is_dead",
+    "open_store",
+    "probe",
+    "project_state",
+    "psutil_available",
+]
 
 
 class EventStore:
@@ -39,4 +57,12 @@ class EventStore:
 
 
 def open_store(config: Config) -> EventStore:
-    raise NotImplementedError
+    """Open (creating if needed) the event log under ``config.state_dir``.
+
+    Raises :class:`~sincelast.errors.StoreUnavailable` when the directory cannot be created
+    or the database is unreadable. Callers on a hook path must catch it and degrade -- a
+    hook that dies can interfere with the agent it is meant to protect.
+    """
+    from .store import SqliteEventStore
+
+    return SqliteEventStore(config)

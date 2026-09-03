@@ -96,9 +96,23 @@ Claude's file and Codex's file are the same file edited at different times; the 
 compiles and is wrong.
 
 **S2 — same file, different regions.** Claude reads `validateToken`. Codex changes
-`refreshToken` in the same file. File-level tracking says STALE; that is a false alarm at
-high severity, and enough of them make the tool ignorable. v0.1 reports this as MEDIUM and
-says why; v0.2's symbol tracking is what actually fixes it.
+`refreshToken` in the same file. File-level tracking says STALE, and enough false alarms make
+the tool ignorable.
+
+**Corrected during implementation.** This section originally said v0.1 would report the case
+as MEDIUM. That is not implementable and asking for it was an error: *detecting* that a change
+was confined to a symbol the agent did not read **is** symbol tracking, so without it there is
+no branch that could route to MEDIUM — every same-resource change looks identical to the
+classifier. Manufacturing a MEDIUM would attach a confident narrowing to a guess, which is the
+`DIFFERENT_SYMBOL` claim the project refuses to fabricate.
+
+v0.1 therefore reports `SAME_RESOURCE` at **HIGH** and states the granularity limit in the
+reason on every such invalidation: *"v0.1 tracks whole files, so this may be a change to a
+part of the file you did not rely on."* An over-report is visible in the reason and measurable
+as a false-alarm rate; a fabricated narrowing is neither. Dropping all same-resource reads to
+MEDIUM was the alternative and was rejected: it blunts S1, the case this exists for, to guard
+against S2, whose frequency has not been measured. Symbol tracking in v0.2 is what actually
+fixes it.
 
 **S3 — the shared checkout.** A session runs `git checkout` in the shared primary tree,
 swapping the working tree out from under every other session mid-task. Hook payloads contain

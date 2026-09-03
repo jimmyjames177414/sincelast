@@ -1,0 +1,9 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "hook_event_name": "SessionStart",
+  "permission_mode": "default",
+  "session_id": "sess-claude-1",
+  "source": "startup",
+  "timestamp": "2026-09-03T12:00:00Z",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-src-web-api/sess.jsonl"
+}

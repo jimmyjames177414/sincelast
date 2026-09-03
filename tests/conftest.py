@@ -50,6 +50,15 @@ def make_agent(
     agent_type: str | None = None,
     label: str | None = None,
 ) -> AgentIdentity:
+    """A generic agent identity.
+
+    **Hazard:** the default ``pid``/``create_time`` describe a process that exists on no
+    machine, so any code that consults liveness will correctly conclude this agent is dead
+    and discard its write intents and leases. That is fine for tests about classification,
+    and wrong for tests about collisions or lease contention -- those pass for the wrong
+    reason. Use :func:`make_live_agent` there, or pass ``pid=None`` for the honest
+    "liveness unverifiable" case, which is what a background session actually is.
+    """
     return AgentIdentity(
         provider=provider,
         session_id=session_id,
@@ -59,6 +68,27 @@ def make_agent(
         agent_type=agent_type,
         label=label,
     )
+
+
+def make_live_agent(session_id: str = "sess-claude-live", **kw: object) -> AgentIdentity:
+    """An agent backed by a process that is genuinely running: this one.
+
+    ``make_agent`` defaults to ``pid=4242`` with a fixed ``create_time`` -- a process that
+    exists on no machine -- so every liveness-consulting path correctly concludes that agent
+    is dead and silently discards its write intents and leases. Tests built on it then pass
+    for the wrong reason. The default was left alone deliberately: changing it broke 26
+    tests across several files, and those belong to the layers that wrote them.
+
+    Use this builder whenever a test needs a claim that must survive a liveness check, or
+    pass ``pid=None`` for the honest "liveness unverifiable" case -- which is what a Claude
+    background session actually is, since those expose no pid at all.
+    """
+    import os
+
+    import psutil
+
+    proc = psutil.Process(os.getpid())
+    return make_agent(session_id, pid=proc.pid, create_time=proc.create_time(), **kw)  # type: ignore[arg-type]
 
 
 def make_resource(path: str = "src/auth.ts", *, repo_root: str = REPO) -> Resource:
@@ -330,6 +360,7 @@ __all__ = [
     "make_event",
     "make_invalidation",
     "make_lease",
+    "make_live_agent",
     "make_observation",
     "make_resource",
     "make_revision",

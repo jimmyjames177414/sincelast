@@ -1,0 +1,16 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "hook_event_name": "PreToolUse",
+  "repo_roots": [
+    "/home/dev/worktrees/feature-x",
+    "/home/dev/src/web-api"
+  ],
+  "session_id": "sess-claude-2",
+  "timestamp": "2026-09-03T12:00:00Z",
+  "tool_input": {
+    "content": "export const x = 1;\n",
+    "file_path": "/home/dev/worktrees/feature-x/src/auth.ts"
+  },
+  "tool_name": "Write",
+  "tool_use_id": "toolu_write_wt"
+}

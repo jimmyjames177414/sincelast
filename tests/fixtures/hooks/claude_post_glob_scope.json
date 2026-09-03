@@ -1,0 +1,15 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "hook_event_name": "PostToolUse",
+  "session_id": "sess-claude-1",
+  "timestamp": "2026-09-03T12:00:00Z",
+  "tool_input": {
+    "path": "/home/dev/src/web-api/src",
+    "pattern": "**/*.ts"
+  },
+  "tool_name": "Glob",
+  "tool_response": {
+    "type": "text"
+  },
+  "tool_use_id": "toolu_glob_1"
+}

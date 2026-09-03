@@ -1,0 +1,13 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "file_path": "/home/dev/src/web-api/src/cache.ts",
+  "hook_event_name": "FileChanged",
+  "revisions": {
+    "/home/dev/src/web-api/src/cache.ts": {
+      "kind": "content",
+      "value": "sha256:103aacdb44e913eac8d39aadcbb939aadc8864096d91eefd4e19e5303fb8db71"
+    }
+  },
+  "session_id": "sess-claude-1",
+  "timestamp": "2026-09-03T12:00:00Z"
+}

@@ -341,6 +341,19 @@ class Conflict:
     reason: str
     subjects: tuple[str, ...]
     evidence: tuple[str, ...] = ()
+    signal: RelevanceSignal = RelevanceSignal.NO_SIGNAL
+    """Why this was raised, in the same vocabulary an Invalidation uses.
+
+    Added after the relevance layer reported that ``WRITE_INTENT_OVERLAP`` -- named as the
+    strongest signal in the architecture -- had nowhere to be expressed: ``classify`` sees
+    one observation against one change and never sees intents, and ``Conflict`` had no
+    field for it. A signal that is documented as strongest and is unreachable in code is a
+    specification error, not a limitation.
+    """
+
+    def __post_init__(self) -> None:
+        if not self.reason.strip():
+            raise ValueError("a Conflict must state its reason")
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -350,6 +363,7 @@ class Conflict:
             "reason": self.reason,
             "subjects": list(self.subjects),
             "evidence": list(self.evidence),
+            "signal": self.signal.value,
         }
 
 

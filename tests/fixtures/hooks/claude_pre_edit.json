@@ -1,0 +1,13 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "hook_event_name": "PreToolUse",
+  "session_id": "sess-claude-1",
+  "timestamp": "2026-09-03T12:00:00Z",
+  "tool_input": {
+    "file_path": "/home/dev/src/web-api/src/auth.ts",
+    "new_string": "b",
+    "old_string": "a"
+  },
+  "tool_name": "Edit",
+  "tool_use_id": "toolu_edit_1"
+}

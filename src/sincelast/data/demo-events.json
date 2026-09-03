@@ -1,0 +1,561 @@
+{
+  "$comment": "SYNTHETIC DEMO DATA. Not observed on any machine. Bundled so `sincelast --demo` renders a full picture with no store, no hooks and no repository. Every object here round-trips through the real model types in sincelast.model / sincelast.events.",
+  "schema": "sincelast/0.1-demo",
+  "demo": true,
+  "label": "DEMO DATA - synthetic",
+  "repo_root": "/home/dev/src/web-api",
+  "now": "2026-09-03T12:31:00+00:00",
+  "agents": {
+    "claude": {
+      "provider": "claude",
+      "session_id": "sess-claude-1",
+      "pid": 4242,
+      "create_time": 1788000000.0,
+      "agent_id": null,
+      "agent_type": null,
+      "label": "web-api"
+    },
+    "codex": {
+      "provider": "codex",
+      "session_id": "sess-codex-9",
+      "pid": 5150,
+      "create_time": 1788000120.0,
+      "agent_id": null,
+      "agent_type": null,
+      "label": "payments"
+    }
+  },
+  "doctor": {
+    "ok": false,
+    "reasons": [
+      "PostToolUse[Read] has fired 0 times: no read is being recorded, so nothing can be invalidated",
+      "PreToolUse[Edit|Write] fired 3 times in the last hour: write intent is being captured",
+      "this directory is trusted and .claude/settings.json parsed cleanly"
+    ]
+  },
+  "check": {
+    "agent": {
+      "provider": "claude",
+      "session_id": "sess-claude-1",
+      "pid": 4242,
+      "create_time": 1788000000.0,
+      "agent_id": null,
+      "agent_type": null,
+      "label": "web-api"
+    },
+    "action": "edit",
+    "at": "2026-09-03T12:31:00+00:00",
+    "coherent": false,
+    "worst": "HIGH",
+    "invalidations": [
+      {
+        "id": "claude:sess-claude-1:-|/home/dev/src/web-api::src/auth.ts|2026-09-03T12:24:00+00:00",
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/auth.ts"
+        },
+        "observed": {
+          "value": "sha256:66c88a170a84adf37c42295fa1ada8aa6f2c8ce71b773addf24c7d040b4a54e2",
+          "kind": "content"
+        },
+        "current": {
+          "value": "sha256:66ffb194ca17f56fdac1b0c55f6331383f1f5180ccf5d32f8ff6683b6b6a7bd0",
+          "kind": "content"
+        },
+        "change": {
+          "resource": {
+            "repo_root": "/home/dev/src/web-api",
+            "path": "src/auth.ts"
+          },
+          "before": {
+            "value": "sha256:66c88a170a84adf37c42295fa1ada8aa6f2c8ce71b773addf24c7d040b4a54e2",
+            "kind": "content"
+          },
+          "after": {
+            "value": "sha256:66ffb194ca17f56fdac1b0c55f6331383f1f5180ccf5d32f8ff6683b6b6a7bd0",
+            "kind": "content"
+          },
+          "at": "2026-09-03T12:24:00+00:00",
+          "by": {
+            "provider": "codex",
+            "session_id": "sess-codex-9",
+            "pid": 5150,
+            "create_time": 1788000120.0,
+            "agent_id": null,
+            "agent_type": null,
+            "label": "payments"
+          },
+          "source": "git",
+          "tool_use_id": null
+        },
+        "relevance": "HIGH",
+        "signal": "same_resource",
+        "reason": "you read this at 66c88a1; codex/payments changed it to 66ffb19",
+        "state": "STALE",
+        "observed_at": "2026-09-03T12:02:00+00:00"
+      },
+      {
+        "id": "claude:sess-claude-1:-|/home/dev/src/web-api::tests/auth.test.ts|2026-09-03T12:26:00+00:00",
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "tests/auth.test.ts"
+        },
+        "observed": {
+          "value": "sha256:66c88a170a84adf37c42295fa1ada8aa6f2c8ce71b773addf24c7d040b4a54e2",
+          "kind": "content"
+        },
+        "current": {
+          "value": "sha256:947cbeac54b52c8919d1149b16064d6af295b6c94f2a832f54363dda5cf0e438",
+          "kind": "content"
+        },
+        "change": {
+          "resource": {
+            "repo_root": "/home/dev/src/web-api",
+            "path": "tests/auth.test.ts"
+          },
+          "before": {
+            "value": "sha256:c25cdc30d5aa91562f597c76e96b68778a5836063a4659231dbcfd19a32fb17d",
+            "kind": "content"
+          },
+          "after": {
+            "value": "sha256:947cbeac54b52c8919d1149b16064d6af295b6c94f2a832f54363dda5cf0e438",
+            "kind": "content"
+          },
+          "at": "2026-09-03T12:26:00+00:00",
+          "by": {
+            "provider": "codex",
+            "session_id": "sess-codex-9",
+            "pid": 5150,
+            "create_time": 1788000120.0,
+            "agent_id": null,
+            "agent_type": null,
+            "label": "payments"
+          },
+          "source": "git",
+          "tool_use_id": null
+        },
+        "relevance": "MEDIUM",
+        "signal": "test_for_resource",
+        "reason": "a test covering a file you read changed: you read src/auth.ts and codex/payments changed tests/auth.test.ts",
+        "state": "STALE",
+        "observed_at": "2026-09-03T12:02:00+00:00"
+      }
+    ],
+    "conflicts": [
+      {
+        "kind": "write_collision",
+        "relevance": "HIGH",
+        "summary": "two agents intend to write src/payments/charge.ts",
+        "reason": "both intents are live and name the same resource",
+        "subjects": [
+          "src/payments/charge.ts"
+        ],
+        "evidence": [
+          "claude/web-api declared a write intent at 2026-09-03T12:20:00+00:00, ttl 900s",
+          "codex/payments declared a write intent at 2026-09-03T12:22:00+00:00, ttl 900s"
+        ],
+        "signal": "write_intent_overlap"
+      },
+      {
+        "kind": "decision_conflict",
+        "relevance": "MEDIUM",
+        "summary": "the planned change conflicts with decision dec-1",
+        "reason": "dec-1 scopes src/auth/** and records that refresh tokens must not be cached; the current task proposes caching them",
+        "subjects": [
+          "dec-1",
+          "src/auth/session.ts"
+        ],
+        "evidence": [
+          "dec-1 recorded by claude/web-api at 2026-09-03T12:28:00+00:00"
+        ],
+        "signal": "decision_scope"
+      }
+    ],
+    "suppressed": 28,
+    "degraded": [
+      "codex is a write-only peer: it publishes no hook surface, so its reads are invisible here and it cannot be warned about yours"
+    ]
+  },
+  "events": [
+    {
+      "seq": 1,
+      "kind": "session_start",
+      "at": "2026-09-03T12:00:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-session-claude",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "provider": "claude",
+        "display": "claude/web-api",
+        "cwd": "/home/dev/src/web-api"
+      }
+    },
+    {
+      "seq": 2,
+      "kind": "task",
+      "at": "2026-09-03T12:01:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-task-1",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "text": "refactor validateToken to take an options object and keep rotation covered"
+      }
+    },
+    {
+      "seq": 3,
+      "kind": "observe",
+      "at": "2026-09-03T12:02:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "toolu_demo_read_auth",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/auth.ts"
+        },
+        "revision": {
+          "value": "sha256:66c88a170a84adf37c42295fa1ada8aa6f2c8ce71b773addf24c7d040b4a54e2",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:02:00+00:00",
+        "kind": "read",
+        "source": "hook",
+        "tool_use_id": "toolu_demo_read_auth"
+      }
+    },
+    {
+      "seq": 4,
+      "kind": "observe",
+      "at": "2026-09-03T12:03:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "toolu_demo_read_cache",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/cache.ts"
+        },
+        "revision": {
+          "value": "sha256:2392d8e42776740e2004292a388a5f2e4b41e6b5f52d36f10e00c59d7708bcc6",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:03:00+00:00",
+        "kind": "read",
+        "source": "hook",
+        "tool_use_id": "toolu_demo_read_cache"
+      }
+    },
+    {
+      "seq": 5,
+      "kind": "session_start",
+      "at": "2026-09-03T12:04:30+00:00",
+      "agent_key": "codex:sess-codex-9:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-session-codex",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "codex",
+          "session_id": "sess-codex-9",
+          "pid": 5150,
+          "create_time": 1788000120.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "payments"
+        },
+        "provider": "codex",
+        "display": "codex/payments",
+        "cwd": "/home/dev/src/web-api"
+      }
+    },
+    {
+      "seq": 6,
+      "kind": "write_intent",
+      "at": "2026-09-03T12:20:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "toolu_demo_intent_claude",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/payments/charge.ts"
+        },
+        "at": "2026-09-03T12:20:00+00:00",
+        "ttl_s": 900.0,
+        "source": "declared",
+        "note": "adding an idempotency key to the charge call"
+      }
+    },
+    {
+      "seq": 7,
+      "kind": "write_intent",
+      "at": "2026-09-03T12:22:00+00:00",
+      "agent_key": "codex:sess-codex-9:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-intent-codex",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "codex",
+          "session_id": "sess-codex-9",
+          "pid": 5150,
+          "create_time": 1788000120.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "payments"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/payments/charge.ts"
+        },
+        "at": "2026-09-03T12:22:00+00:00",
+        "ttl_s": 900.0,
+        "source": "declared",
+        "note": "retry on 429"
+      }
+    },
+    {
+      "seq": 8,
+      "kind": "change",
+      "at": "2026-09-03T12:24:00+00:00",
+      "agent_key": "codex:sess-codex-9:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-change-auth",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/auth.ts"
+        },
+        "before": {
+          "value": "sha256:66c88a170a84adf37c42295fa1ada8aa6f2c8ce71b773addf24c7d040b4a54e2",
+          "kind": "content"
+        },
+        "after": {
+          "value": "sha256:66ffb194ca17f56fdac1b0c55f6331383f1f5180ccf5d32f8ff6683b6b6a7bd0",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:24:00+00:00",
+        "by": {
+          "provider": "codex",
+          "session_id": "sess-codex-9",
+          "pid": 5150,
+          "create_time": 1788000120.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "payments"
+        },
+        "source": "git",
+        "tool_use_id": null
+      }
+    },
+    {
+      "seq": 9,
+      "kind": "change",
+      "at": "2026-09-03T12:26:00+00:00",
+      "agent_key": "codex:sess-codex-9:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-change-test",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "tests/auth.test.ts"
+        },
+        "before": {
+          "value": "sha256:c25cdc30d5aa91562f597c76e96b68778a5836063a4659231dbcfd19a32fb17d",
+          "kind": "content"
+        },
+        "after": {
+          "value": "sha256:947cbeac54b52c8919d1149b16064d6af295b6c94f2a832f54363dda5cf0e438",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:26:00+00:00",
+        "by": {
+          "provider": "codex",
+          "session_id": "sess-codex-9",
+          "pid": 5150,
+          "create_time": 1788000120.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "payments"
+        },
+        "source": "git",
+        "tool_use_id": null
+      }
+    },
+    {
+      "seq": 10,
+      "kind": "change",
+      "at": "2026-09-03T12:27:10+00:00",
+      "agent_key": "",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-change-changelog",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "docs/CHANGELOG.md"
+        },
+        "before": {
+          "value": "sha256:24aaac117ac392f24aed7272a316e9618378f39c43ec06041c38939b34d7f26e",
+          "kind": "content"
+        },
+        "after": {
+          "value": "sha256:37bdb7f66e0a2723bc8e12d101d1561e9c9b19d47004b2dbc77c9f72fc7a69d6",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:27:10+00:00",
+        "by": null,
+        "source": "git",
+        "tool_use_id": null
+      }
+    },
+    {
+      "seq": 11,
+      "kind": "decision",
+      "at": "2026-09-03T12:28:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-decision-1",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "id": "dec-1",
+        "text": "Refresh tokens must not be cached; rotate on every use.",
+        "scope": [
+          "src/auth/**"
+        ],
+        "author": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "at": "2026-09-03T12:28:00+00:00",
+        "evidence": [
+          "tests/auth/rotation.test.ts"
+        ],
+        "status": "active",
+        "superseded_by": null,
+        "source": "declared"
+      }
+    },
+    {
+      "seq": 12,
+      "kind": "lease_acquire",
+      "at": "2026-09-03T12:29:00+00:00",
+      "agent_key": "codex:sess-codex-9:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-lease-1",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "resource": "db-migration",
+        "owner": {
+          "provider": "codex",
+          "session_id": "sess-codex-9",
+          "pid": 5150,
+          "create_time": 1788000120.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "payments"
+        },
+        "token": 1,
+        "acquired_at": "2026-09-03T12:29:00+00:00",
+        "ttl_s": 600.0
+      }
+    },
+    {
+      "seq": 13,
+      "kind": "note",
+      "at": "2026-09-03T12:30:00+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-note-1",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "text": "codex is a write-only peer: it publishes no hook surface, so its reads are invisible here and it cannot be warned about yours",
+        "degraded": true
+      }
+    }
+  ]
+}

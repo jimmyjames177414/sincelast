@@ -115,6 +115,31 @@ changed since*. A stateless point-in-time collector cannot answer that, by const
 `sincelast` must own a durable, ordered, append-only event log. That is not duplication;
 it is the thing `rollcall` deliberately does not do.
 
+### The observation layers are different, and that is measurable
+
+Established by running `rollcall` while five in-process implementation agents were building
+this repository, 2026-09-03:
+
+- Five agents were actively working in `/mnt/c/_repos/sincelast`.
+- **Zero OS processes had that working directory.** `pgrep -x claude` showed seven processes,
+  none of them there.
+- **`claude agents --json` listed six sessions, none with a `cwd` under `/mnt/c/_repos`.**
+- `rollcall` therefore reported the repository as `UNCLAIMED` and "0 worktrees hold
+  uncommitted changes and no live process owns them" — which was correct for what it
+  observes, and blind to what was happening.
+
+Both of `rollcall`'s discovery sources are process-level, and an in-process subagent has no
+process and no session of its own. It is invisible at that layer by construction.
+
+It is *not* invisible at the tool-call layer: a subagent's hook payload carries `agent_id`
+and `agent_type` alongside the parent's `session_id`, so every read and write it performs is
+observable. That is precisely the layer `sincelast` works at.
+
+This is the sharpest available statement of why the two projects are complementary rather
+than overlapping: **`rollcall` observes processes; `sincelast` observes tool calls.** Neither
+can see what the other sees, and merging them would not fix that — it is a property of the
+two data sources, not of the code.
+
 ## 7. What must remain completely independent
 
 The event log; the hook adapters; read-dependency capture; the invalidation engine; the

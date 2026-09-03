@@ -1,0 +1,9 @@
+{
+  "cwd": "/home/dev/src/web-api",
+  "hook_event_name": "PostToolUse",
+  "timestamp": "2026-09-03T12:00:00Z",
+  "tool_input": {
+    "file_path": "/home/dev/src/web-api/src/auth.ts"
+  },
+  "tool_name": "Read"
+}
