@@ -104,6 +104,15 @@ def _write(stream: IO[str], text: str) -> None:
         stream.write(render.encode_safe(text, "ascii") + "\n")
 
 
+def _column(text: str, width: int) -> str:
+    """Pad to a column, with at least one space after an over-long value.
+
+    A subagent's display name carries its type -- ``claude/sess-A[general-purpose]`` -- and
+    plain ``ljust`` ran it straight into the next column.
+    """
+    return text.ljust(width) if len(text) < width else text + " "
+
+
 def _flag(args: argparse.Namespace, name: str, default: bool = False) -> bool:
     return bool(getattr(args, name, default))
 
@@ -276,6 +285,7 @@ def _live_check(
             agent=identity, action=action, at=_now(), degraded=(*degraded, problem)
         )
     try:
+        from .. import core as core_module
         from .. import gitscan, relevance
 
         observations = hook_module.latest_observations(
@@ -290,9 +300,21 @@ def _live_check(
             )
         changes = gitscan.changes_since(config, repo_root, known)
         invalidations = hook_module.strongest_invalidations(relevance, observations, changes)
-        intents = store.write_intents(repo_root=repo_root)
         moment = _now()
-        conflicts = relevance.detect_collisions(intents, moment)
+        state = core_module.project_state(events, now=moment, config=config, repo_root=repo_root)
+        intents = list(state.write_intents)
+
+        conflicts = hook_module.collisions_for_agent(relevance, agent_key, intents, moment)
+        touching = sorted(i.resource.path for i in intents if i.agent.key == agent_key)
+        proposal = str(getattr(args, "task", None) or "") or hook_module.last_task_text(
+            events, agent_key
+        )
+        conflicts += hook_module.decision_conflicts(relevance, state.decisions, proposal, touching)
+        if state.decisions and not proposal:
+            degraded.append(
+                f"{len(state.decisions)} active decision(s) were not checked: no proposal to "
+                "compare them against. Pass --task, or let a UserPromptSubmit hook record one."
+            )
         return relevance.build_check(
             agent=identity,
             action=action,
@@ -431,8 +453,9 @@ def _render_status(
     for agent in agents:
         deps, intents_n = int(agent["dependencies"]), int(agent["intents"])
         lines.append(
-            f"  {agent['display']:<24}"
-            f"{deps:>3} dependenc{'y ' if deps == 1 else 'ies'}"
+            "  "
+            + _column(str(agent["display"]), 24)
+            + f"{deps:>3} dependenc{'y ' if deps == 1 else 'ies'}"
             f"{intents_n:>4} write intent{' ' if intents_n == 1 else 's'}"
             f"   last seen {agent['last_seen']}"
         )
@@ -442,8 +465,11 @@ def _render_status(
         lines.append("  none live")
     for observation in observations:
         lines.append(
-            f"  {observation.resource.path:<34}{observation.agent.display:<20}"
-            f"{render.short_revision(observation.revision)}  read at {observation.at.isoformat()}"
+            "  "
+            + _column(observation.resource.path, 34)
+            + _column(observation.agent.display, 20)
+            + f"{render.short_revision(observation.revision)}  "
+            f"read at {observation.at.isoformat()}"
         )
 
     lines.extend(["", "WRITE INTENTS"])
@@ -451,8 +477,10 @@ def _render_status(
         lines.append("  none live")
     for intent in intents:
         lines.append(
-            f"  {intent.resource.path:<34}{intent.agent.display:<20}"
-            f"expires {intent.expires_at().isoformat()}"
+            "  "
+            + _column(intent.resource.path, 34)
+            + _column(intent.agent.display, 20)
+            + f"expires {intent.expires_at().isoformat()}"
         )
 
     degraded = payload["degraded"]
@@ -698,10 +726,28 @@ def cmd_lease(config: Config, args: argparse.Namespace, out: IO[str], err: IO[st
         _write(out, "  none held")
     for row in rows:
         state = "live" if row["live"] else "expired"
-        _write(out, f"  {row['resource']:<24}{row['owner']:<28}token {row['token']}  {state}")
+        _write(
+            out,
+            "  "
+            + _column(str(row["resource"]), 24)
+            + _column(str(row["owner"]), 28)
+            + f"token {row['token']}  {state}",
+        )
     for reason in degraded:
         _write(out, f"  DEGRADED: {reason}")
     return EXIT_OK
+
+
+def _held_leases(config: Config, args: argparse.Namespace, repo_root: str) -> list[Any]:
+    """Leases currently held here: acquired, not released, not expired."""
+    events, _ = _events(config, repo_root)
+    try:
+        from .. import core
+
+        state = core.project_state(events, now=_now(), config=config, repo_root=repo_root)
+    except Exception:  # a store we cannot read is not evidence that nothing is held
+        return []
+    return list(state.leases)
 
 
 def _lease_write(
@@ -716,7 +762,26 @@ def _lease_write(
         return EXIT_USAGE
 
     repo_root = _repo_root(args)
-    identity = _cli_identity()
+    requested = getattr(args, "agent", None)
+    identity = _agent_from_key(str(requested)) if requested else _cli_identity()
+
+    held = _held_leases(config, args, repo_root)
+    current = next((lease for lease in held if lease.resource == name), None)
+
+    if sub == "acquire" and current is not None and current.owner.key != identity.key:
+        # Contention is the whole point of a lease. Reporting success here would hand two
+        # agents the same exclusive claim and the fencing token could never adjudicate.
+        _write(
+            out,
+            f"CONTENDED  {name} is held by {current.owner.display} with token {current.token} "
+            f"until {current.expires_at().isoformat()}",
+        )
+        _write(out, "  Wait for it to expire, or have the holder run `sincelast lease release`.")
+        return EXIT_ATTENTION
+    if sub == "release" and current is not None and current.owner.key != identity.key:
+        _write(err, f"error: {name} is held by {current.owner.display}, not by you")
+        return EXIT_USAGE
+
     existing, _ = _lease_events(config, args)
     tokens = [
         int(e.payload.get("token", 0) or 0)
@@ -883,6 +948,11 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--action", choices=[a.value for a in ActionKind], default="edit")
     check.add_argument("--agent", help="agent key to check (default: most recently active)")
     check.add_argument("--limit", type=int, help="invalidations to show before counting the rest")
+    check.add_argument(
+        "--task",
+        help="what you are about to do, checked against the decision ledger. Defaults to the "
+        "agent's most recent recorded prompt.",
+    )
 
     diff = subparsers.add_parser(
         "diff", parents=[common], help="what changed that matters to me since I last acted"
@@ -912,8 +982,10 @@ def build_parser() -> argparse.ArgumentParser:
     acquire = lease_subs.add_parser("acquire", parents=[common])
     acquire.add_argument("name")
     acquire.add_argument("--ttl", type=float)
+    acquire.add_argument("--agent", help="claim on behalf of this agent key, not the terminal")
     release = lease_subs.add_parser("release", parents=[common])
     release.add_argument("name")
+    release.add_argument("--agent", help="release on behalf of this agent key")
 
     events = subparsers.add_parser("events", parents=[common], help="the append-only log")
     events.add_argument("--since", type=int, default=0, help="only events after this seq")
