@@ -226,7 +226,8 @@ a name:
 
 ```python
 from sincelast.providers import capture
-events = capture(config, payload)      # enrich, then translate. Nothing to get wrong.
+
+events = capture(config, payload)  # enrich, then translate. Nothing to get wrong.
 ```
 
 `translate_hook` deliberately does **not** enrich internally, and the reason is measurable
@@ -241,11 +242,11 @@ So: **`capture` in production, `translate_hook` for anything that must be reprod
 ## For the CLI layer
 
 ```python
-from sincelast.providers import capture              # enrich + translate; use this one
-from sincelast.providers import enrich_payload       # impure half, when you need it alone
+from sincelast.providers import capture  # enrich + translate; use this one
+from sincelast.providers import enrich_payload  # impure half, when you need it alone
 from sincelast.providers import identity_from_payload, install_plan, translate_hook, verify_hooks
-from sincelast.providers.codex import codex_sessions            # peer attribution
-from sincelast.providers.hookspec import pre_tool_use_output    # the injection envelope
+from sincelast.providers.codex import codex_sessions  # peer attribution
+from sincelast.providers.hookspec import pre_tool_use_output  # the injection envelope
 from sincelast.providers.install import record_hook_fired, summarise_events  # REQUIRED
 ```
 

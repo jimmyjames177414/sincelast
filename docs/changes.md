@@ -51,7 +51,7 @@ and the same bytes, and reporting that as stale is how a tool teaches agents to 
 addressable like any other resource. This layer uses that slot for the **base**:
 
 ```python
-base = current_revision(config, repo_resource(root))   # Revision(kind="commit")
+base = current_revision(config, repo_resource(root))  # Revision(kind="commit")
 known = {".": base, "src/auth.ts": observed_revision}
 ```
 

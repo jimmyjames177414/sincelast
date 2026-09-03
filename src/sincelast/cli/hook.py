@@ -36,18 +36,31 @@ from typing import IO, Any
 
 from ..config import Config
 from ..identity import AgentIdentity
-from ..model import ActionKind, CoherenceCheck, Invalidation, Observation, Relevance
+from ..model import (
+    ActionKind,
+    CoherenceCheck,
+    Conflict,
+    Invalidation,
+    Observation,
+    Relevance,
+    WriteIntent,
+)
 from .render import render_injection
 
 __all__ = [
     "action_for_payload",
+    "collisions_for_agent",
     "compute_check",
+    "decision_conflicts",
     "floor_relevance",
     "injection_json",
+    "last_task_text",
     "latest_observations",
     "main",
+    "project_dir_for",
     "run",
     "strongest_invalidations",
+    "target_resource",
 ]
 
 HOOK_EVENT_PRETOOLUSE = "PreToolUse"
@@ -163,6 +176,78 @@ def strongest_invalidations(
     return found
 
 
+def collisions_for_agent(
+    relevance_module: Any,
+    agent_key: str,
+    intents: Sequence[WriteIntent],
+    now: datetime,
+) -> list[Conflict]:
+    """Only collisions this agent is a party to.
+
+    ``build_check`` states plainly that the caller selects which findings belong to the agent
+    and that it does not filter by identity. Skipping that told one agent about two *other*
+    agents colliding on a file it was not touching -- and, because the same list feeds
+    ``additionalContext``, spent the agent's own context window on it. Telling agent A about
+    agent B's collision is the same class of error as an agent invalidating itself.
+
+    Scoped by resource rather than by name: a collision exists only where two live intents
+    name one resource, so restricting to the resources this agent intends to write leaves it
+    a participant in every conflict returned, by construction.
+    """
+    mine = {intent.resource.key for intent in intents if intent.agent.key == agent_key}
+    if not mine:
+        return []
+    party = [intent for intent in intents if intent.resource.key in mine]
+    conflicts: list[Conflict] = relevance_module.detect_collisions(party, now)
+    return conflicts
+
+
+def last_task_text(events: Sequence[Any], agent_key: str) -> str:
+    """The agent's most recent prompt, which is the only proposal this tool ever sees.
+
+    A decision conflict is detected between a *proposal* and the ledger, and nothing else in
+    the pipeline carries one: hooks report tool calls, git reports content. Without this the
+    ledger records decisions faithfully and nothing ever consults it.
+    """
+    from ..events import EventKind
+
+    text = ""
+    for event in events:
+        if event.kind is EventKind.TASK and event.agent_key == agent_key:
+            found = event.payload.get("text") if isinstance(event.payload, dict) else None
+            if isinstance(found, str) and found.strip():
+                text = found
+    return text
+
+
+def decision_conflicts(
+    relevance_module: Any,
+    decisions: Sequence[Any],
+    text: str,
+    resources: Sequence[str],
+) -> list[Conflict]:
+    """Conflicts between what the agent proposes and the active decisions covering it."""
+    if not decisions or not text.strip() or not resources:
+        return []
+    found: list[Conflict] = relevance_module.detect_decision_conflicts(
+        decisions, text, list(resources)
+    )
+    return found
+
+
+def target_resource(gitscan_module: Any, repo_root: str, payload: dict[str, Any]) -> str | None:
+    """The repo-relative path this tool call is about to touch, if it names one."""
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    for key in ("file_path", "notebook_path", "path"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            resource = gitscan_module.resource_for(repo_root, value)
+            return None if resource is None else str(resource.path)
+    return None
+
+
 def floor_relevance(config: Config) -> Relevance:
     """``min_relevance_to_report`` is a plain string in config, so it can be wrong.
 
@@ -227,8 +312,21 @@ def compute_check(
 
         invalidations = strongest_invalidations(relevance, observations, changes)
 
-        intents = store.write_intents(repo_root=repo_root)
-        conflicts = relevance.detect_collisions(intents, moment)
+        events = list(store.read_since(0, repo_root=repo_root))
+        state = core.project_state(events, now=moment, config=config, repo_root=repo_root)
+        intents = list(state.write_intents)
+
+        conflicts = collisions_for_agent(relevance, identity.key, intents, moment)
+        touching = {i.resource.path for i in intents if i.agent.key == identity.key}
+        target = target_resource(gitscan, repo_root, payload)
+        if target:
+            touching.add(target)
+        conflicts += decision_conflicts(
+            relevance,
+            state.decisions,
+            last_task_text(events, identity.key),
+            sorted(touching),
+        )
         return relevance.build_check(
             agent=identity,
             action=action,
@@ -244,27 +342,6 @@ def compute_check(
         # Closing must not resurrect a failure the caller already decided to swallow.
         with contextlib.suppress(Exception):
             store.close()
-
-
-def _enriched(providers_module: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    """Let the provider layer add what a pure translation cannot derive.
-
-    ``translate_hook`` is pure -- it may not stat a file -- so it cannot supply the revision
-    an observation needs, and an observation with no revision cannot answer *has it changed
-    since*, which is the only question this project asks. The store's decoder rejects one
-    outright. Enrichment is where the filesystem is allowed, and skipping it silently
-    records nothing at all.
-
-    It is not currently in ``providers.__all__``, so this looks for it and carries on
-    without it if it moves: losing capture is bad, raising in the agent's path is worse.
-    """
-    enrich = getattr(providers_module, "enrich_payload", None)
-    if enrich is None:
-        enrich = getattr(getattr(providers_module, "claude", None), "enrich_payload", None)
-    if enrich is None:
-        return payload
-    enriched = enrich(payload)
-    return enriched if isinstance(enriched, dict) else payload
 
 
 def project_dir_for(payload: dict[str, Any]) -> str:
@@ -372,11 +449,18 @@ def _record_base(config: Config, payload: dict[str, Any]) -> None:
 
 
 def _record(config: Config, payload: dict[str, Any]) -> None:
-    """Translate and append. Best effort: a store that will not take the write is a reason
-    to say nothing, never a reason to fail the tool call."""
+    """Capture and append. Best effort: a store that will not take the write is a reason to
+    say nothing, never a reason to fail the tool call.
+
+    ``providers.capture`` is enrich-then-translate as one call. Doing it in two here meant the
+    entry point could skip the enrichment, and then ``translate_hook`` -- which is pure and
+    may not read a file -- recorded observations with no revision, which the store refuses.
+    Reads are the product, so that failure emptied the whole tool while every hook fired
+    correctly. One call leaves no ordering to get wrong.
+    """
     from .. import core, providers
 
-    events = providers.translate_hook(config, _enriched(providers, payload))
+    events = providers.capture(config, payload)
 
     # Evidence first, and unconditionally: see _record_evidence.
     with contextlib.suppress(Exception):
