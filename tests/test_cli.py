@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import sincelast.cli as cli
+from conftest import requires_git
 from sincelast.events import Event, EventKind
 
 # Imported by name, never as ``from sincelast.cli import main``: the package attribute
@@ -377,29 +378,35 @@ def _log(*events: Any) -> None:
         store.close()
 
 
-def _observe_event(agent: Any, path: str, *, key: str) -> Any:
+def _observe_event(agent: Any, path: str, *, key: str, repo_root: str | None = None) -> Any:
     from conftest import REPO, make_observation, make_resource
 
-    observation = make_observation(agent=agent, resource=make_resource(path))
+    root = repo_root or REPO
+    observation = make_observation(agent=agent, resource=make_resource(path, repo_root=root))
     return Event(
         kind=EventKind.OBSERVE,
         at=observation.at,
         agent_key=agent.key,
-        repo_root=REPO,
+        repo_root=root,
         payload=observation.to_json(),
         idempotency_key=key,
     )
 
 
-def _intent_event(agent: Any, path: str, *, key: str) -> Any:
+def _intent_event(agent: Any, path: str, *, key: str, repo_root: str | None = None) -> Any:
     from conftest import REPO, make_resource, make_write_intent
 
-    intent = make_write_intent(agent, make_resource(path))
+    root = repo_root or REPO
+    # Stamped now, not at the fixture epoch: an expired intent is correctly ignored, which
+    # would make these tests pass for the wrong reason.
+    intent = make_write_intent(
+        agent, make_resource(path, repo_root=root), at=datetime.now(timezone.utc)
+    )
     return Event(
         kind=EventKind.WRITE_INTENT,
         at=intent.at,
         agent_key=agent.key,
-        repo_root=REPO,
+        repo_root=root,
         payload=intent.to_json(),
         idempotency_key=key,
     )
@@ -544,39 +551,94 @@ def test_releasing_a_lease_removes_it_from_the_list() -> None:
 # ------------------------------------------------------------------ output shape
 
 
-def test_a_task_can_be_checked_against_the_decision_ledger() -> None:
-    """`check --task` is the CLI route to scenario 4. Without it the ledger is write-only."""
-    from conftest import REPO, make_agent
+@requires_git
+def test_a_task_can_be_checked_against_the_decision_ledger(git_repo: Path) -> None:
+    """`check --task` is the CLI route to scenario 4. Without a proposal the ledger records
+    faithfully and nothing ever consults it -- hooks report tool calls, git reports content,
+    and neither is a proposal."""
+    from conftest import make_agent
 
+    root = str(git_repo)
+    agent = make_agent("sess-D", label="web-api")
     _log(
-        _observe_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1"),
-        _intent_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="i1"),
+        _observe_event(agent, "src/auth.ts", key="r1", repo_root=root),
+        _intent_event(agent, "src/auth.ts", key="i1", repo_root=root),
     )
     assert (
-        run("decisions", "add", "Do not cache refresh tokens.", "--scope", "src/**", "-C", REPO)[0]
+        run("decisions", "add", "Do not cache refresh tokens.", "--scope", "src/**", "-C", root)[0]
         == 0
     )
-    code, out, _ = run(
+
+    code, out, err = run(
         "check",
         "--repo",
-        REPO,
+        root,
         "--agent",
         "claude:sess-D:-",
         "--task",
         "Please cache refresh tokens in the auth layer",
     )
-    assert code == main_module.EXIT_ATTENTION
+    assert code == main_module.EXIT_ATTENTION, err + out
     assert "decision_conflict" in out
 
 
-def test_an_unchecked_ledger_is_reported_rather_than_ignored() -> None:
-    """Silently not checking active decisions is the same shape as reporting COHERENT
-    without looking."""
-    from conftest import REPO, make_agent
+@requires_git
+def test_a_task_within_the_rules_raises_no_decision_conflict(git_repo: Path) -> None:
+    from conftest import make_agent
 
-    _log(_observe_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1"))
-    assert run("decisions", "add", "No caching.", "--scope", "src/**", "-C", REPO)[0] == 0
-    _, out, _ = run("check", "--repo", REPO, "--agent", "claude:sess-D:-")
+    root = str(git_repo)
+    agent = make_agent("sess-D", label="web-api")
+    _log(
+        _observe_event(agent, "src/auth.ts", key="r1", repo_root=root),
+        _intent_event(agent, "src/auth.ts", key="i1", repo_root=root),
+    )
+    assert (
+        run("decisions", "add", "Do not cache refresh tokens.", "--scope", "src/**", "-C", root)[0]
+        == 0
+    )
+    _, out, _ = run(
+        "check", "--repo", root, "--agent", "claude:sess-D:-", "--task", "rename a local variable"
+    )
+    assert "decision_conflict" not in out
+
+
+@requires_git
+def test_a_ledger_with_nothing_to_scope_against_is_reported(git_repo: Path) -> None:
+    """A proposal with no live write intent has no resource to test decisions against.
+    Skipping quietly is the same silence the degraded field exists to break."""
+    from conftest import make_agent
+
+    root = str(git_repo)
+    _log(
+        _observe_event(
+            make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1", repo_root=root
+        )
+    )
+    assert (
+        run("decisions", "add", "Do not cache refresh tokens.", "--scope", "src/**", "-C", root)[0]
+        == 0
+    )
+    _, out, _ = run(
+        "check", "--repo", root, "--agent", "claude:sess-D:-", "--task", "cache refresh tokens"
+    )
+    assert "no live write intent" in out
+
+
+@requires_git
+def test_an_unchecked_ledger_is_reported_rather_than_ignored(git_repo: Path) -> None:
+    """Silently not consulting active decisions is the same shape as reporting COHERENT
+    without looking."""
+    from conftest import make_agent
+
+    root = str(git_repo)
+    _log(
+        _observe_event(
+            make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1", repo_root=root
+        )
+    )
+    assert run("decisions", "add", "No caching.", "--scope", "src/**", "-C", root)[0] == 0
+
+    _, out, _ = run("check", "--repo", root, "--agent", "claude:sess-D:-")
     assert "1 active decision(s) were not checked" in out
     assert "--task" in out
 
@@ -615,6 +677,19 @@ def test_status_reports_agents_dependencies_and_intents() -> None:
     assert "claude/web-api" in out
     assert "codex/payments" in out
     assert "src/auth.ts" in out
+
+
+def test_a_long_display_name_never_runs_into_the_next_column() -> None:
+    """A subagent carries its type in its display name -- ``claude/sess-A[general-purpose]``
+    -- which is longer than the column, and plain ljust glued it to the next value."""
+    assert main_module._column("claude/sess-A[general-purpose]", 20) == (
+        "claude/sess-A[general-purpose] "
+    )
+    assert main_module._column("short", 20) == "short".ljust(20)
+    for width in (20, 24, 28, 34):
+        padded = main_module._column("x" * (width + 5), width)
+        assert padded.endswith(" "), "an over-long value must still be separated"
+        assert len(padded) == width + 6
 
 
 def test_status_json_carries_the_typed_objects() -> None:

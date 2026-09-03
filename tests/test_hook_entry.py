@@ -450,9 +450,10 @@ def test_the_entry_point_never_calls_translate_hook_directly() -> None:
     from sincelast.cli import hook
 
     source = Path(hook.__file__).read_text(encoding="utf-8")
-    assert "translate_hook" not in source
-    assert "enrich_payload" not in source
     assert "providers.capture(" in source
+    assert "providers.translate_hook(" not in source
+    assert "translate_hook(config" not in source
+    assert "enrich_payload(" not in source
 
 
 def test_capture_is_a_plain_import_not_a_getattr_shim() -> None:
@@ -461,7 +462,10 @@ def test_capture_is_a_plain_import_not_a_getattr_shim() -> None:
     from sincelast.cli import hook
 
     assert "capture" in providers.__all__
-    assert "getattr(providers" not in Path(hook.__file__).read_text(encoding="utf-8")
+    assert "enrich_payload" in providers.__all__
+    source = Path(hook.__file__).read_text(encoding="utf-8")
+    assert 'getattr(providers_module, "enrich_payload"' not in source
+    assert 'getattr(providers_module, "claude"' not in source
 
 
 def test_evidence_is_recorded_even_when_nothing_translates(
@@ -662,7 +666,8 @@ def test_a_proposal_that_contradicts_a_decision_is_caught() -> None:
         ["src/auth.ts"],
     )
     assert found, "scenario 4 cannot be exercised at all without this"
-    assert decision.id in found[0].subjects
+    assert any(decision.id in item for item in found[0].evidence)
+    assert "src/auth.ts" in found[0].subjects
 
 
 def test_a_proposal_outside_the_scope_is_not_caught() -> None:

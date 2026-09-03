@@ -315,6 +315,14 @@ def _live_check(
                 f"{len(state.decisions)} active decision(s) were not checked: no proposal to "
                 "compare them against. Pass --task, or let a UserPromptSubmit hook record one."
             )
+        elif state.decisions and not touching:
+            # A live write intent is what says which decisions could apply. Without one there
+            # is a proposal and nothing to scope it to, and skipping quietly would be the same
+            # silence the degraded field exists to break.
+            degraded.append(
+                f"{len(state.decisions)} active decision(s) were not checked: this agent holds "
+                "no live write intent, so there is no resource to scope them against."
+            )
         return relevance.build_check(
             agent=identity,
             action=action,
