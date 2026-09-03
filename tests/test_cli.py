@@ -14,12 +14,14 @@ import io
 import json
 import os
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import sincelast.cli as cli
+from sincelast.events import Event, EventKind
 
 # Imported by name, never as ``from sincelast.cli import main``: the package attribute
 # ``cli.main`` is the public *function*, and this is the *module* beside it.
@@ -168,7 +170,7 @@ def test_a_broken_store_degrades_rather_than_crashing(
 ) -> None:
     _break_store(monkeypatch)
     code, out, err = run(command)
-    assert code in (0, 2), err
+    assert code in (0, 2, 3), err
     assert "Traceback" not in out + err
     assert "unable to open database file" in out
 
@@ -179,6 +181,42 @@ def test_a_degraded_check_never_claims_coherent(monkeypatch: pytest.MonkeyPatch)
     assert "COHERENT" not in out
     assert "UNVERIFIED" in out
     assert "DEGRADED" in out
+
+
+def test_a_degraded_check_does_not_exit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UNVERIFIED is not a pass. A `sincelast check` in a pre-commit hook on a machine where
+    the hooks never fired would otherwise succeed silently, which is the specific reason
+    someone would put it there, defeated."""
+    _break_store(monkeypatch)
+    for command in ("check", "diff"):
+        code, out, _ = run(command)
+        assert code == main_module.EXIT_UNVERIFIED
+        assert code != 0
+        assert "UNVERIFIED" in out or "DEGRADED" in out
+
+
+def test_unverified_is_a_distinct_code_from_needs_attention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`2` means "I looked and found something"; `3` means "I could not look". A script has
+    to be able to tell them apart."""
+    assert main_module.EXIT_UNVERIFIED == 3
+    assert main_module.EXIT_ATTENTION == 2
+    assert run("--demo", "check")[0] == main_module.EXIT_ATTENTION
+    _break_store(monkeypatch)
+    assert run("check")[0] == main_module.EXIT_UNVERIFIED
+
+
+def test_findings_outrank_degradation_in_the_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Something concrete to act on beats "could not tell"."""
+    from conftest import make_check, make_invalidation
+
+    monkeypatch.setattr(
+        main_module.demo_module,
+        "demo_check",
+        lambda: make_check(invalidations=[make_invalidation()], degraded=["half blind"]),
+    )
+    assert run("--demo", "check")[0] == main_module.EXIT_ATTENTION
 
 
 def test_a_degraded_check_still_reports_the_suppressed_count(
@@ -321,6 +359,138 @@ def test_a_write_that_cannot_be_recorded_fails_loudly(monkeypatch: pytest.Monkey
     assert out.strip() == ""
 
 
+# ------------------------------------------------------------------ whose coherence
+
+
+def _log(*events: Any) -> None:
+    """Put real events in the real store, so these exercise the shape the store decodes.
+
+    ``isolated_state`` has already pointed ``SINCELAST_HOME`` at a temporary directory.
+    """
+    from sincelast import core
+    from sincelast.config import Config
+
+    store = core.open_store(Config())
+    try:
+        store.append(list(events))
+    finally:
+        store.close()
+
+
+def _observe_event(agent: Any, path: str, *, key: str) -> Any:
+    from conftest import REPO, make_observation, make_resource
+
+    observation = make_observation(agent=agent, resource=make_resource(path))
+    return Event(
+        kind=EventKind.OBSERVE,
+        at=observation.at,
+        agent_key=agent.key,
+        repo_root=REPO,
+        payload=observation.to_json(),
+        idempotency_key=key,
+    )
+
+
+def test_an_agent_that_read_something_is_preferred_over_one_that_merely_acted() -> None:
+    """A peer with no reads has no dependencies, so answering for it yields a confident
+    COHERENT that means only 'this agent never looked at anything'."""
+    from conftest import REPO, make_agent
+
+    reader = make_agent("sess-claude-1", label="web-api")
+    writer = make_agent("sess-codex-9", provider="codex", label="payments")
+    _log(
+        _observe_event(reader, "src/auth.ts", key="r1"),
+        Event(
+            kind=EventKind.NOTE,
+            at=datetime.now(timezone.utc),
+            agent_key=writer.key,
+            repo_root=REPO,
+            payload={"agent": writer.to_json(), "text": "later than the read"},
+            idempotency_key="n1",
+        ),
+    )
+    _, out, _ = run("check", "--repo", REPO)
+    assert "claude/web-api" in out
+    assert "codex/payments" not in out
+
+
+def test_two_readers_produce_a_degraded_note_naming_the_choice() -> None:
+    from conftest import REPO, make_agent
+
+    _log(
+        _observe_event(make_agent("sess-claude-1", label="web-api"), "src/auth.ts", key="r1"),
+        _observe_event(
+            make_agent("sess-codex-9", provider="codex", label="payments"),
+            "src/cache.ts",
+            key="r2",
+        ),
+    )
+    _, out, _ = run("check", "--repo", REPO)
+    assert "2 agents have live reads here" in out
+    assert "--agent" in out
+
+
+def test_agent_can_be_named_explicitly() -> None:
+    from conftest import REPO, make_agent
+
+    _log(
+        _observe_event(make_agent("sess-claude-1", label="web-api"), "src/auth.ts", key="r1"),
+        _observe_event(
+            make_agent("sess-codex-9", provider="codex", label="payments"),
+            "src/cache.ts",
+            key="r2",
+        ),
+    )
+    _, out, _ = run("check", "--repo", REPO, "--agent", "codex:sess-codex-9:-")
+    assert "codex/payments" in out
+
+
+def test_a_recorded_decision_reads_back_through_the_store() -> None:
+    """The payload has to be the shape ``core`` decodes, or it is written and never read."""
+    state = pytest.importorskip("sincelast.core.state")
+    assert run("decisions", "add", "no caching", "--scope", "src/auth/**")[0] == 0
+    code, out, _ = run("--json", "decisions", "list")
+    assert code == 0
+    recorded = json.loads(out)
+    assert len(recorded) == 1
+    decision = state.decode_decision(recorded[0]["payload"])
+    assert decision is not None
+    assert decision.text == "no caching"
+    assert decision.scope == ("src/auth/**",)
+    assert decision.author.provider == "cli"
+
+
+def test_a_recorded_lease_reads_back_through_the_store() -> None:
+    state = pytest.importorskip("sincelast.core.state")
+    assert run("lease", "acquire", "db-migration", "--ttl", "60")[0] == 0
+    code, out, _ = run("--json", "lease", "list")
+    assert code == 0
+    rows = json.loads(out)
+    assert rows[0]["resource"] == "db-migration"
+    assert rows[0]["token"] == 1
+
+    _, raw, _ = run("--json", "events")
+    payloads = [e["payload"] for e in json.loads(raw) if e["kind"] == "lease_acquire"]
+    lease = state.decode_lease(payloads[0])
+    assert lease is not None
+    assert lease.token == 1
+    assert lease.ttl_s == 60.0
+
+
+def test_a_second_acquire_takes_the_next_fencing_token() -> None:
+    assert run("lease", "acquire", "db-migration")[0] == 0
+    assert run("lease", "acquire", "db-migration")[0] == 0
+    _, out, _ = run("--json", "lease", "list")
+    assert json.loads(out)[0]["token"] == 2
+
+
+def test_releasing_a_lease_removes_it_from_the_list() -> None:
+    assert run("lease", "acquire", "db-migration")[0] == 0
+    assert run("lease", "release", "db-migration")[0] == 0
+    _, out, _ = run("--json", "lease", "list")
+    assert json.loads(out) == []
+
+
 # ------------------------------------------------------------------ output shape
 
 
@@ -378,7 +548,7 @@ def test_events_since_filters_by_seq() -> None:
 
 def test_limit_shows_the_worst_and_counts_the_rest() -> None:
     _, out, _ = run("--demo", "diff", "--limit", "1")
-    assert "... and 1 more invalidation" in out
+    assert "... and 2 more invalidations" in out
 
 
 def test_no_colour_when_not_a_tty() -> None:

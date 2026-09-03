@@ -107,6 +107,45 @@ def test_it_contains_a_claude_read() -> None:
     assert all(e.payload["source"] == "hook" for e in reads)
 
 
+def test_every_payload_is_the_model_types_own_serialisation() -> None:
+    """The store decodes ``payload['agent']`` and ``payload['resource']['path']``; a fixture
+    in any other shape would round-trip through the model types and still be invisible to
+    ``core``, which is exactly the defect this asserts against."""
+    required = SCHEMA["$defs"]["payload_for_kind"]
+    for event in demo.demo_events():
+        ref = required[event.kind.value]
+        spec = SCHEMA["$defs"][ref.rsplit("/", 1)[-1]]
+        for key in spec.get("required", ()):
+            assert key in event.payload, f"{event.kind.value} payload is missing {key}"
+
+    for event in demo.demo_events():
+        if event.kind is EventKind.OBSERVE:
+            observation = demo.observation_from_json(event.payload)
+            assert observation is not None
+            assert observation.to_json() == event.payload
+        if event.kind is EventKind.WRITE_INTENT:
+            intent = demo.write_intent_from_json(event.payload)
+            assert intent is not None
+            assert intent.to_json() == event.payload
+        if event.kind is EventKind.CHANGE:
+            assert demo.change_from_json(event.payload).to_json() == event.payload
+
+
+def test_the_fixture_decodes_through_the_real_store_contract() -> None:
+    """The authoritative decoder lives in ``core``. Skipped rather than failed while that
+    layer is still being written: a red test there would say nothing about this fixture."""
+    state = pytest.importorskip("sincelast.core.state")
+    for event in demo.demo_events():
+        if event.kind is EventKind.OBSERVE:
+            assert state.decode_observation(event.payload) is not None, event.payload
+        elif event.kind is EventKind.WRITE_INTENT:
+            assert state.decode_write_intent(event.payload) is not None, event.payload
+        elif event.kind is EventKind.DECISION:
+            assert state.decode_decision(event.payload) is not None, event.payload
+        elif event.kind is EventKind.LEASE_ACQUIRE:
+            assert state.decode_lease(event.payload) is not None, event.payload
+
+
 def test_it_contains_a_write_only_peer() -> None:
     """Codex publishes no hook surface: it can be reported as a writer and never warned as a
     reader. That asymmetry is a headline limitation, not a footnote."""
@@ -118,13 +157,25 @@ def test_it_contains_a_write_only_peer() -> None:
 
 def test_it_contains_a_high_same_resource_invalidation() -> None:
     check = demo.demo_check()
-    (high,) = [i for i in check.invalidations if i.relevance is Relevance.HIGH]
+    (high,) = [i for i in check.invalidations if i.resource.path == "src/auth.ts"]
+    assert high.relevance is Relevance.HIGH
     assert high.signal is RelevanceSignal.SAME_RESOURCE
-    assert high.resource.path == "src/auth.ts"
     assert high.observed != high.current
     assert high.change.by is not None and high.change.by.provider == "codex"
     assert high.change.source is Source.GIT
     assert high.reason.strip()
+
+
+def test_it_contains_an_unattributed_invalidation() -> None:
+    """The git layer never attributes: attribution only happens when a hook CHANGE event can
+    be correlated against one. A peer with no hook surface, a shell command or a human in an
+    editor therefore produces real, invalidating changes with no known author -- the common
+    case for exactly the peers this project exists to report."""
+    check = demo.demo_check()
+    (orphan,) = [i for i in check.invalidations if i.change.by is None]
+    assert orphan.relevance is Relevance.HIGH, "an unattributed change invalidates just as much"
+    assert "author unknown" in orphan.reason
+    assert "None" not in orphan.reason
 
 
 def test_it_contains_a_medium_test_file_invalidation() -> None:
@@ -188,8 +239,12 @@ def test_the_check_is_not_coherent_and_names_its_worst() -> None:
 
 def test_observations_rebuild_as_real_model_objects() -> None:
     observations = demo.demo_observations()
-    assert len(observations) == 2
-    assert {o.resource.path for o in observations} == {"src/auth.ts", "src/cache.ts"}
+    assert len(observations) == 3
+    assert {o.resource.path for o in observations} == {
+        "src/auth.ts",
+        "src/cache.ts",
+        "src/config.ts",
+    }
     assert all(o.source is Source.HOOK for o in observations)
     assert all(o.agent.provider == "claude" for o in observations)
     assert all(o.tool_use_id for o in observations)

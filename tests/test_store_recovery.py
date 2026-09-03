@@ -233,7 +233,10 @@ def test_a_git_failure_degrades_the_check_instead_of_emptying_it(
     assert check["degraded"], "a check that could not see must say so"
     assert check["invalidations"] == []
     assert check["coherent"] is True, (
-        "the honest empty answer still reads as coherent, which is why `degraded` is the "
-        "only thing standing between this and a silent false negative"
+        "the honest empty answer still reads as coherent -- nothing was invalidated, because "
+        "nothing could be tested -- so `degraded` and the exit code carry the whole warning"
     )
-    assert code in (0, 2)
+    from sincelast.cli.main import EXIT_OK, EXIT_UNVERIFIED
+
+    assert code != EXIT_OK, "a check that could not see must not exit 0"
+    assert code == EXIT_UNVERIFIED

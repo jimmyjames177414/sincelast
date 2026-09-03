@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 
 from ..config import Config
 from ..events import Event
-from ..model import Observation, WriteIntent
+from ..model import Decision, Lease, Observation, WriteIntent
 from .liveness import Liveness, is_alive, is_dead, probe, psutil_available
 from .state import AgentState, ProjectedState, project_state
 
@@ -46,6 +46,22 @@ class EventStore:
         raise NotImplementedError
 
     def write_intents(self, *, repo_root: str, live_only: bool = True) -> list[WriteIntent]:
+        raise NotImplementedError
+
+    def next_token(self, scope: str) -> int:
+        """Allocate the next fencing token for ``scope``. Strictly increasing, never reused.
+
+        Here for the same reason ``seq`` is: several processes contend and only the store can
+        order them. ``max(existing) + 1`` computed by a caller is a read-modify-write race,
+        and two holders carrying the same token make the fencing comparison prove nothing."""
+        raise NotImplementedError
+
+    def decisions(self, *, repo_root: str, active_only: bool = True) -> list[Decision]:
+        """The decision ledger, latest event per id. One decoder, so none can drift."""
+        raise NotImplementedError
+
+    def leases(self, *, repo_root: str, held_only: bool = True) -> list[Lease]:
+        """Leases, latest acquire or release per resource."""
         raise NotImplementedError
 
     def compact(self, *, keep_s: float) -> int:

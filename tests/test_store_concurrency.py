@@ -18,6 +18,7 @@ import os
 import time
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from conftest import REPO, T0, make_agent, make_event, make_observation
 from sincelast.config import Config
@@ -92,6 +93,26 @@ def repeat_read_worker(state_dir: str, session_id: str, count: int) -> None:
                 ]
             )
             time.sleep(0.002)
+        store.close()
+    except BaseException:
+        code = 1
+    os._exit(code)
+
+
+def token_worker(state_dir: str, report_path: str, barrier: Any, scope: str) -> None:
+    """Allocate one fencing token, with every process held at the same instant.
+
+    The barrier is what makes this a test rather than a coin toss. A read-modify-write
+    allocator is racy only in the window between reading the highest token and writing the
+    next one, and that window is narrow enough that eight processes racing normally will
+    usually not hit it -- which is precisely what makes it dangerous. Holding them all at the
+    window opens it as wide as it can go.
+    """
+    code = 0
+    try:
+        store = _store(state_dir)
+        barrier.wait(30)
+        Path(report_path).write_text(str(store.next_token(scope)))
         store.close()
     except BaseException:
         code = 1
@@ -207,3 +228,53 @@ def test_a_reader_streams_while_a_writer_appends(tmp_path: Path) -> None:
     assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
     assert len(list(reader.read_since(0))) == 50, "the writer's events are visible afterwards"
     reader.close()
+
+
+def test_concurrent_processes_never_receive_the_same_fencing_token(tmp_path: Path) -> None:
+    """A token two holders can carry is not a fencing token.
+
+    Its entire purpose is that a holder resuming after expiry is rejected by comparing
+    tokens. Duplicate one and the comparison proves nothing, which is worse than an absent
+    feature because the field is there and looks like it works.
+    """
+    state = str(tmp_path / "state")
+    _store(state).close()
+    workers = 8
+    barrier = CTX.Barrier(workers)
+    reports = [str(tmp_path / f"token-{index}") for index in range(workers)]
+    processes = [
+        CTX.Process(target=token_worker, args=(state, report, barrier, "db-migration"))
+        for report in reports
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(60)
+    assert [process.exitcode for process in processes] == [0] * workers
+
+    tokens = sorted(int(Path(report).read_text()) for report in reports)
+    assert tokens == list(range(1, workers + 1)), "distinct, contiguous, and none reissued"
+
+
+def test_token_scopes_are_independent_under_concurrency(tmp_path: Path) -> None:
+    """A token means something to the resource it guards, so the counters do not interfere."""
+    state = str(tmp_path / "state")
+    _store(state).close()
+    barrier = CTX.Barrier(6)
+    specs: list[tuple[object, tuple[object, ...]]] = []
+    reports: dict[str, list[str]] = {"db-migration": [], "deploy:prod": []}
+    for index in range(6):
+        scope = "db-migration" if index % 2 == 0 else "deploy:prod"
+        report = str(tmp_path / f"scoped-{index}")
+        reports[scope].append(report)
+        specs.append((token_worker, (state, report, barrier, scope)))
+    processes = [CTX.Process(target=target, args=args) for target, args in specs]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(60)
+    assert [process.exitcode for process in processes] == [0] * 6
+
+    for scope, paths in reports.items():
+        got = sorted(int(Path(path).read_text()) for path in paths)
+        assert got == [1, 2, 3], f"{scope} allocated independently, got {got}"

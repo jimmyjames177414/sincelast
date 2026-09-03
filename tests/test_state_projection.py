@@ -399,6 +399,27 @@ def test_events_from_another_repository_are_excluded_when_a_root_is_given() -> N
     assert state.repo_root == REPO
 
 
+def test_a_worktree_read_is_not_a_dependency_of_the_primary_tree() -> None:
+    """The projection scopes by the resource's tree, matching what the store returns.
+
+    An event scoped to the repository can carry a resource from a worktree of it, because the
+    two share every repo-relative path. Counting it here would let a read of one tree answer
+    a question about the other.
+    """
+    who = make_agent()
+    elsewhere = make_observation(
+        who, Resource(repo_root="/home/dev/src/web-api-wt", path="src/auth.ts"), at=T0
+    )
+    state = project_state(
+        [observe(key="mine"), event_for(EventKind.OBSERVE, elsewhere.to_json(), key="worktree")],
+        now=T0 + timedelta(minutes=1),
+        config=CONFIG,
+        repo_root=REPO,
+    )
+    assert [d.resource.repo_root for d in state.agents[0].dependencies] == [REPO]
+    assert state.undecodable == 1, "and the mismatch is counted, not silently dropped"
+
+
 def test_an_undecodable_payload_is_counted_rather_than_raised_on() -> None:
     """Silence and 'nothing was wrong' must not look alike."""
     state = project_state(

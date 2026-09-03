@@ -4,7 +4,14 @@
   "title": "sincelast event log record",
   "description": "One durable record in the append-only log, as produced by Event.to_json(). Shared as a vendored spec, never as an imported package: a spec bug found by one project should propagate to the others by file format, with no dependency edge. $defs.activity_event is rollcall's own ActivityEvent shape, reproduced here so `sincelast export --format rollcall` can be validated without either project depending on the other.",
   "type": "object",
-  "required": ["kind", "at", "agent_key", "repo_root", "payload", "idempotency_key"],
+  "required": [
+    "kind",
+    "at",
+    "agent_key",
+    "repo_root",
+    "payload",
+    "idempotency_key"
+  ],
   "additionalProperties": false,
   "properties": {
     "seq": {
@@ -12,21 +19,33 @@
       "minimum": 0,
       "description": "Assigned by the store, never by the caller: several hook processes append concurrently and only the store can order them. 0 means not yet stored."
     },
-    "kind": { "$ref": "#/$defs/event_kind" },
-    "at": { "type": "string", "description": "ISO 8601, timezone-aware." },
+    "kind": {
+      "$ref": "#/$defs/event_kind"
+    },
+    "at": {
+      "type": "string",
+      "description": "ISO 8601, timezone-aware."
+    },
     "agent_key": {
       "type": "string",
       "description": "AgentIdentity.key -- provider:session_id:agent_id, with '-' for a non-subagent. Not session_id alone: a subagent's hook payload repeats its parent's session id, so a session-keyed registry merges a parent with its own children. Empty only for a change no agent can be attributed to.",
       "pattern": "^$|^[^:]*:[^:]*:[^:]*$"
     },
-    "repo_root": { "type": "string", "description": "Canonical repository root." },
+    "repo_root": {
+      "type": "string",
+      "description": "Canonical repository root."
+    },
     "idempotency_key": {
       "type": "string",
       "minLength": 1,
       "description": "How a retried or duplicated hook is collapsed. Claude's tool_use_id where available; otherwise deterministic from content, never from a timestamp -- two events a millisecond apart are not the same event and one event delivered twice is."
     },
-    "schema": { "type": "string" },
-    "payload": { "$ref": "#/$defs/payload" }
+    "schema": {
+      "type": "string"
+    },
+    "payload": {
+      "$ref": "#/$defs/payload"
+    }
   },
   "$defs": {
     "event_kind": {
@@ -48,73 +67,417 @@
     "revision": {
       "type": "object",
       "description": "Never a commit sha alone: a dirty working tree has no commit that describes it, and the stale-context problem lives almost entirely in uncommitted state.",
-      "required": ["value"],
+      "required": [
+        "value"
+      ],
       "properties": {
-        "value": { "type": "string", "description": "sha256:... for content, or a git blob/commit oid." },
-        "kind": { "type": "string", "enum": ["content", "blob", "commit"] }
+        "value": {
+          "type": "string",
+          "description": "sha256:... for content, or a git blob/commit oid."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "content",
+            "blob",
+            "commit"
+          ]
+        }
       }
     },
     "source": {
       "type": "string",
-      "enum": ["hook", "git", "provider", "declared", "inferred"],
+      "enum": [
+        "hook",
+        "git",
+        "provider",
+        "declared",
+        "inferred"
+      ],
       "description": "How we learned it. An invalidation derived from a hook payload and one guessed from a heuristic must never render identically."
     },
     "payload": {
       "type": "object",
-      "description": "Kind-specific. The keys below are the convention the CLI reads for `status`, `events`, `decisions list`, `lease list` and `export`; a producer that omits one loses that column and nothing else, because every consumer treats the payload as best-effort.",
-      "properties": {
-        "resource": {
-          "type": "string",
-          "description": "Repo-relative POSIX path (observe, change, write_intent, refresh) or a free-form lease name (lease_acquire, lease_release)."
+      "description": "Kind-specific, and in every case the corresponding model type's own to_json(). That is the contract core/state.py decodes -- decode_observation reads payload['agent'], payload['resource']['path'] and payload['revision']['value'] -- so a payload in any other shape is stored and then never read back. A row that does not decode is skipped, not raised on: it stays in the log to be inspected, it simply is not a dependency.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/observation_payload"
         },
-        "revision": { "$ref": "#/$defs/revision", "description": "observe, refresh." },
-        "before": {
-          "description": "change. null means created.",
-          "oneOf": [{ "$ref": "#/$defs/revision" }, { "type": "null" }]
+        {
+          "$ref": "#/$defs/change_payload"
         },
-        "after": {
-          "description": "change. null means deleted.",
-          "oneOf": [{ "$ref": "#/$defs/revision" }, { "type": "null" }]
+        {
+          "$ref": "#/$defs/write_intent_payload"
         },
-        "by": {
-          "type": ["string", "null"],
-          "description": "change: the writing agent's key, or null when attribution was not possible. An unattributed change still invalidates."
+        {
+          "$ref": "#/$defs/decision_payload"
         },
-        "by_display": { "type": ["string", "null"] },
-        "kind": { "type": "string", "enum": ["read", "search", "list"], "description": "observe." },
-        "source": { "$ref": "#/$defs/source" },
-        "tool_use_id": { "type": ["string", "null"] },
-        "ttl_s": { "type": "number", "exclusiveMinimum": 0, "description": "write_intent, lease_acquire." },
-        "note": { "type": ["string", "null"] },
-        "display": { "type": "string", "description": "session_start/session_end: the provider's own name for the session." },
-        "cwd": { "type": "string", "description": "session_start/session_end." },
-        "provider": { "type": "string" },
-        "text": { "type": "string", "description": "task, decision, note. The only place free text enters the log; capture is opt-out via Config.capture_task_text." },
-        "id": { "type": "string", "description": "decision." },
-        "scope": { "type": "array", "items": { "type": "string" }, "description": "decision: repo-relative globs." },
-        "evidence": { "type": "array", "items": { "type": "string" } },
-        "status": { "type": "string", "enum": ["active", "superseded", "withdrawn"] },
-        "token": { "type": "integer", "minimum": 1, "description": "lease_acquire/lease_release: monotonic fencing token. A holder that resumes after expiry must be rejected." },
-        "degraded": { "type": "boolean", "description": "note: this note is a reason the answer may be incomplete." }
-      }
+        {
+          "$ref": "#/$defs/lease_payload"
+        },
+        {
+          "$ref": "#/$defs/session_payload"
+        },
+        {
+          "$ref": "#/$defs/text_payload"
+        }
+      ]
     },
     "activity_event": {
       "title": "rollcall ActivityEvent",
       "description": "rollcall declares this type, ships a $defs.event schema and a deserialiser for it, and never populates the array. `sincelast export --format rollcall` fills it. additionalProperties is false on rollcall's side, so an extra key fails validation of its whole snapshot; every value is a string because its deserialiser calls str() on four of them.",
       "type": "object",
-      "required": ["at", "kind", "subject"],
+      "required": [
+        "at",
+        "kind",
+        "subject"
+      ],
       "additionalProperties": false,
       "properties": {
-        "at": { "type": "string" },
-        "kind": { "type": "string" },
-        "subject": { "type": "string" },
-        "detail": { "type": "string" },
+        "at": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
         "source": {
           "type": "string",
           "pattern": "^sincelast:(hook|git|provider|declared|inferred)$",
           "description": "rollcall's own namespace:mechanism convention (claude:agents-json, os:process, git), so a reader can tell a hook-derived event from a git-derived one without knowing anything about this project."
         }
       }
+    },
+    "agent_identity": {
+      "type": "object",
+      "description": "AgentIdentity.to_json(). Not session_id alone: a subagent's hook payload repeats its parent's session id, so a session-keyed registry merges a parent with its own children and then reports that a parent invalidated itself.",
+      "required": [
+        "provider",
+        "session_id"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "create_time": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Process start time. With pid alone, a reused pid resurrects a dead owner."
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a subagent."
+        },
+        "agent_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The provider's own name for the session."
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "description": "Resource.to_json(). ``path`` is repo-relative with POSIX separators, from identity.resource_key, so two agents derive byte-identical keys for one file.",
+      "required": [
+        "repo_root",
+        "path"
+      ],
+      "properties": {
+        "repo_root": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "observation_payload": {
+      "description": "observe, refresh. Observation.to_json().",
+      "type": "object",
+      "required": [
+        "agent",
+        "resource",
+        "revision",
+        "at"
+      ],
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "resource": {
+          "$ref": "#/$defs/resource"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "at": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "read",
+            "search",
+            "list"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "tool_use_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "change_payload": {
+      "description": "change. Change.to_json(). ``before``/``after`` null means created/deleted; ``by`` null means the change could not be attributed, and an unattributed change still invalidates.",
+      "type": "object",
+      "required": [
+        "resource",
+        "at"
+      ],
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/resource"
+        },
+        "before": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "by": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/agent_identity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "tool_use_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "write_intent_payload": {
+      "description": "write_intent. WriteIntent.to_json(). Captured at PreToolUse, before the edit lands.",
+      "type": "object",
+      "required": [
+        "agent",
+        "resource",
+        "at"
+      ],
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "resource": {
+          "$ref": "#/$defs/resource"
+        },
+        "at": {
+          "type": "string"
+        },
+        "ttl_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "decision_payload": {
+      "description": "decision. Decision.to_json().",
+      "type": "object",
+      "required": [
+        "id",
+        "text",
+        "author",
+        "at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repo-relative globs."
+        },
+        "author": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "at": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "superseded",
+            "withdrawn"
+          ]
+        },
+        "superseded_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "lease_payload": {
+      "description": "lease_acquire, lease_release. Lease.to_json(). ``resource`` is a free-form name, not necessarily a file.",
+      "type": "object",
+      "required": [
+        "resource",
+        "owner",
+        "token",
+        "acquired_at"
+      ],
+      "properties": {
+        "resource": {
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "token": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic fencing token. A holder that resumes after expiry must be rejected."
+        },
+        "acquired_at": {
+          "type": "string"
+        },
+        "ttl_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "session_payload": {
+      "description": "session_start, session_end. Nothing decodes this into a model type; ``agent`` is carried so the log can name the session.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "display": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        }
+      }
+    },
+    "text_payload": {
+      "description": "task, note. The only place free text enters the log; capture is opt-out via Config.capture_task_text.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/agent_identity"
+        },
+        "text": {
+          "type": "string"
+        },
+        "degraded": {
+          "type": "boolean",
+          "description": "note: this note is a reason an answer may be incomplete."
+        }
+      }
+    },
+    "payload_for_kind": {
+      "description": "Which $def decodes which kind. Not expressible as a JSON Schema constraint without an if/then chain that obscures more than it enforces, so it is stated here and asserted in tests/test_demo.py.",
+      "observe": "#/$defs/observation_payload",
+      "refresh": "#/$defs/observation_payload",
+      "change": "#/$defs/change_payload",
+      "write_intent": "#/$defs/write_intent_payload",
+      "decision": "#/$defs/decision_payload",
+      "lease_acquire": "#/$defs/lease_payload",
+      "lease_release": "#/$defs/lease_payload",
+      "session_start": "#/$defs/session_payload",
+      "session_end": "#/$defs/session_payload",
+      "task": "#/$defs/text_payload",
+      "note": "#/$defs/text_payload"
     }
   }
 }

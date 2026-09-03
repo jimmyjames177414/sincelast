@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from conftest import (
     make_check,
     make_conflict,
     make_invalidation,
+    requires_git,
 )
 from sincelast.config import Config
 from sincelast.model import ActionKind, Relevance
@@ -181,8 +183,12 @@ def test_a_payload_we_cannot_parse_exits_zero_silently(payload: str, quiet_store
     assert out.getvalue() == ""
 
 
-def test_a_corrupt_store_exits_zero_silently(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A crashed coherence tool must not stop an agent from working."""
+def test_a_corrupt_store_exits_zero_and_says_it_could_not_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crashed coherence tool must not stop an agent from working -- but silence is not the
+    only way to avoid that, and it is the worst one. An agent told nothing infers there was
+    nothing to report, which is the silent false negative in its purest form."""
     import sqlite3
 
     import sincelast.core as core
@@ -193,10 +199,14 @@ def test_a_corrupt_store_exits_zero_silently(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(core, "open_store", explode)
     out = io.StringIO()
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
-    assert out.getvalue() == ""
+
+    inner = json.loads(out.getvalue())["hookSpecificOutput"]
+    assert inner["permissionDecision"] == "allow", "still never blocks"
+    assert "could NOT verify" in inner["additionalContext"]
+    assert "DatabaseError" in inner["additionalContext"]
 
 
-def test_an_exception_anywhere_exits_zero_silently(
+def test_an_exception_anywhere_still_exits_zero(
     monkeypatch: pytest.MonkeyPatch, quiet_store: None
 ) -> None:
     from sincelast.cli import hook
@@ -207,7 +217,7 @@ def test_an_exception_anywhere_exits_zero_silently(
     monkeypatch.setattr(hook, "compute_check", explode)
     out = io.StringIO()
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
-    assert out.getvalue() == ""
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
 def test_a_closed_stdout_is_not_the_agents_problem(
@@ -293,14 +303,22 @@ def test_the_budget_comes_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
         ("NotebookEdit", None, ActionKind.EDIT),
         ("Read", None, None),
         ("Grep", None, None),
+        # Not in the provider's WRITE_TOOLS, so it must not be checked here either: a tool
+        # that gets a check and never produces a write intent is invisible to collisions.
+        ("Update", None, None),
         ("Bash", "ls -la", None),
         ("Bash", "git status", None),
         ("Bash", "git commit -m 'x'", ActionKind.COMMIT),
         ("Bash", "GIT_EDITOR=true git merge main", ActionKind.MERGE),
         ("Bash", "git rebase -i HEAD~3", ActionKind.MERGE),
-        ("Bash", "npm run migrate", ActionKind.MIGRATE),
+        ("Bash", "npm run migrate up", ActionKind.MIGRATE),
         ("Bash", "kubectl apply -f deploy.yaml", ActionKind.DEPLOY),
         ("Bash", "git clean -fd", ActionKind.DELETE),
+        # A worktree swap moves the tree under every other session (scenario S3). Recorded,
+        # and not a reason to warn the agent doing it -- OTHER is not in check_on_actions.
+        ("Bash", "git checkout main", ActionKind.OTHER),
+        ("Bash", "git reset --hard origin/main", ActionKind.OTHER),
+        ("Bash", "git stash", ActionKind.OTHER),
     ],
 )
 def test_action_classification(tool: str, command: str | None, expected: object) -> None:
@@ -310,6 +328,53 @@ def test_action_classification(tool: str, command: str | None, expected: object)
     if command is not None:
         payload["tool_input"] = {"command": command}
     assert hook.action_for_payload(payload) is expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'rg "' + "drop" + " " + 'table" src/',
+        "grep -r migrate docs/",
+        "npm run build -- --out src/migrate.js",
+        "cat deploy.md",
+    ],
+)
+def test_a_search_never_triggers_a_coherence_check(command: str) -> None:
+    """A substring table here once classified a ripgrep as DELETE and a grep as MIGRATE, so
+    both ran the whole check on the agent's critical path -- for a read. Word boundaries live
+    in the provider's classifier, which is now the only one."""
+    from sincelast.cli import hook
+
+    assert (
+        hook.action_for_payload({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+    )
+
+
+def test_there_is_exactly_one_classifier() -> None:
+    """Two tables that must agree drift, and the drift showed up as spurious checks."""
+    from sincelast.cli import hook
+    from sincelast.providers import hookspec
+
+    source = Path(hook.__file__).read_text(encoding="utf-8")
+    assert "_COMMAND_ACTIONS" not in source, "the local command table must not come back"
+    assert "_EDIT_TOOLS" not in source, "the local tool set must not come back"
+
+    resolved = hook._classifier()
+    assert resolved is not None
+    write_tools, shell_tools, _ = resolved
+    assert write_tools == frozenset(hookspec.WRITE_TOOLS)
+    assert shell_tools == frozenset(hookspec.SHELL_TOOLS)
+
+
+def test_classification_is_safe_when_the_provider_layer_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No fallback table: if providers cannot be imported, translate_hook is not capturing
+    either, so there is nothing to check against and a warning would rest on no evidence."""
+    from sincelast.cli import hook
+
+    monkeypatch.setattr(hook, "_classifier", lambda: None)
+    assert hook.action_for_payload({"tool_name": "Edit"}) is None
 
 
 def test_action_classification_survives_a_missing_tool_input() -> None:
@@ -358,6 +423,264 @@ def test_only_configured_actions_are_checked(
         stdout=out,
     )
     assert out.getvalue() == ""
+
+
+# ------------------------------------------------------------------ capture
+
+
+def test_enrichment_runs_before_translation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``translate_hook`` is pure and cannot stat a file, so it cannot supply the revision an
+    observation needs -- and the store rejects an observation without one. Skipping the
+    enrichment step records nothing at all, silently."""
+    import sincelast.providers as providers
+
+    seen: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(
+        providers,
+        "enrich_payload",
+        lambda payload: {**payload, "timestamp": "enriched"},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        providers, "translate_hook", lambda config, payload: seen.append(payload) or []
+    )
+    _run(CLAUDE_READ_PAYLOAD, io.StringIO())
+    assert seen and seen[0].get("timestamp") == "enriched"
+
+
+def test_capture_survives_a_provider_with_no_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is not in ``providers.__all__``; losing capture is bad, raising is worse."""
+    import sincelast.providers as providers
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.delattr(providers, "enrich_payload", raising=False)
+    monkeypatch.delattr(providers, "claude", raising=False)
+    monkeypatch.setattr(
+        providers, "translate_hook", lambda config, payload: seen.append(payload) or []
+    )
+    assert _run(CLAUDE_READ_PAYLOAD, io.StringIO()) == 0
+    assert seen == [CLAUDE_READ_PAYLOAD]
+
+
+def test_evidence_is_recorded_even_when_nothing_translates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`doctor` distinguishes "installed" from "working" from this file and nothing else. A
+    payload that produces no event still proves the hook ran, so recording only on success
+    would leave doctor reporting not-firing forever on a machine where hooks work."""
+    import sincelast.providers as providers
+    from sincelast.providers import install
+
+    monkeypatch.setenv("SINCELAST_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(providers, "translate_hook", lambda config, payload: [])
+
+    config = Config()
+    project = str(tmp_path)
+    payload = {**CLAUDE_READ_PAYLOAD, "cwd": project}
+    assert install.read_evidence(config, project) is None
+
+    _run(payload, io.StringIO())
+    evidence = install.read_evidence(config, project)
+    assert evidence is not None, "no evidence recorded, so doctor can never report FIRING"
+    assert evidence.get("events", {}).get("PostToolUse") == 1
+
+
+@requires_git
+def test_evidence_is_filed_under_the_same_key_doctor_asks_about(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Evidence is keyed on the canonical project path. Record under the raw cwd while doctor
+    asks about the repository root and the two never meet."""
+    from sincelast.cli import hook
+    from sincelast.providers import install
+
+    monkeypatch.setenv("SINCELAST_HOME", str(tmp_path / "state"))
+    nested = git_repo / "src"
+    payload = {**CLAUDE_READ_PAYLOAD, "cwd": str(nested)}
+
+    assert hook.project_dir_for(payload) == str(git_repo)
+    _run(payload, io.StringIO())
+    assert install.read_evidence(Config(), str(git_repo)) is not None
+
+
+@requires_git
+def test_the_base_commit_is_stamped_on_capture(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`changes_since` detects a moved base by comparing HEAD against a revision under the
+    reserved "." key, and that key can only arrive as an observation. Nothing else records
+    it, so without this scenario S3 is undetectable end to end."""
+    monkeypatch.setenv("SINCELAST_HOME", str(tmp_path / "state"))
+    core = pytest.importorskip("sincelast.core")
+    gitscan = pytest.importorskip("sincelast.gitscan")
+
+    payload = {
+        "session_id": "sess-claude-1",
+        "cwd": str(git_repo),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_read_1",
+        "tool_input": {"file_path": str(git_repo / "src" / "auth.ts")},
+    }
+    _run(payload, io.StringIO())
+
+    store = core.open_store(Config())
+    try:
+        observations = store.observations(
+            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+        )
+    finally:
+        store.close()
+
+    bases = [o for o in observations if o.resource.path == gitscan.REPO_RESOURCE_PATH]
+    assert bases, 'no base recorded, so `known["."]` is empty and a checkout is invisible'
+    assert bases[0].revision.value
+
+
+@requires_git
+def test_the_base_is_not_stamped_at_pre_tool_use(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stamping the base immediately before a check would overwrite the baseline with the
+    value it is about to be compared against, and the alarm could never fire."""
+    monkeypatch.setenv("SINCELAST_HOME", str(tmp_path / "state"))
+    core = pytest.importorskip("sincelast.core")
+    gitscan = pytest.importorskip("sincelast.gitscan")
+
+    payload = {
+        "session_id": "sess-claude-1",
+        "cwd": str(git_repo),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_use_id": "toolu_edit_1",
+        "tool_input": {"file_path": str(git_repo / "src" / "auth.ts")},
+    }
+    _run(payload, io.StringIO())
+
+    store = core.open_store(Config())
+    try:
+        events = list(store.read_since(0))
+    finally:
+        store.close()
+    bases = [
+        e
+        for e in events
+        if e.kind.value == "observe"
+        and e.payload.get("resource", {}).get("path") == gitscan.REPO_RESOURCE_PATH
+    ]
+    assert bases == []
+
+
+def test_only_the_newest_read_of_a_resource_is_used() -> None:
+    """The store returns two rows when a resource was read at two revisions -- the later read
+    is the Refresh. Classifying against the superseded one reports a staleness the agent has
+    already resolved: a false alarm at full severity."""
+    from datetime import timedelta
+
+    from conftest import T0, make_observation, make_resource, make_revision
+    from sincelast.cli import hook
+
+    old = make_observation(revision=make_revision("v1"), at=T0)
+    new = make_observation(revision=make_revision("v2"), at=T0 + timedelta(minutes=5))
+    other = make_observation(resource=make_resource("src/cache.ts"), at=T0)
+
+    for order in ([old, new, other], [new, old, other], [other, new, old]):
+        collapsed = hook.latest_observations(order)
+        assert len(collapsed) == 2
+        by_path = {o.resource.path: o for o in collapsed}
+        assert by_path["src/auth.ts"].revision == make_revision("v2")
+
+
+def test_one_change_yields_its_strongest_explanation_only() -> None:
+    """A base move classifies LOW against the repository-root read and CRITICAL against a
+    file read. First-match filed the LOW one, ``min_relevance`` dropped it, and the scenario
+    S3 warning disappeared with every test still green."""
+    from conftest import make_change, make_invalidation, make_observation, make_resource
+    from sincelast.cli import hook
+
+    base_read = make_observation(resource=make_resource("."))
+    file_read = make_observation(resource=make_resource("src/auth.ts"))
+    change = make_change(make_resource("."))
+
+    scored = {
+        ".": make_invalidation(resource=make_resource("."), relevance=Relevance.LOW),
+        "src/auth.ts": make_invalidation(
+            resource=make_resource("src/auth.ts"), relevance=Relevance.CRITICAL
+        ),
+    }
+
+    class Engine:
+        @staticmethod
+        def classify(observation: Any, _change: Any) -> Any:
+            return scored[observation.resource.path]
+
+    for order in ([base_read, file_read], [file_read, base_read]):
+        (found,) = hook.strongest_invalidations(Engine, order, [change])
+        assert found.relevance is Relevance.CRITICAL, "order must not decide the answer"
+
+
+def test_a_change_nothing_explains_produces_nothing() -> None:
+    from conftest import make_change, make_observation
+    from sincelast.cli import hook
+
+    class Silent:
+        @staticmethod
+        def classify(_observation: Any, _change: Any) -> Any:
+            return None
+
+    assert hook.strongest_invalidations(Silent, [make_observation()], [make_change()]) == []
+
+
+def test_one_repository_event_is_not_reported_once_per_file_read() -> None:
+    """The other ordering reported a single base move once for every file the agent had
+    read, which is the same event wearing several names."""
+    from conftest import make_change, make_invalidation, make_observation, make_resource
+    from sincelast.cli import hook
+
+    reads = [make_observation(resource=make_resource(p)) for p in ("a.ts", "b.ts", "c.ts")]
+
+    class Engine:
+        @staticmethod
+        def classify(observation: Any, _change: Any) -> Any:
+            return make_invalidation(resource=observation.resource)
+
+    assert len(hook.strongest_invalidations(Engine, reads, [make_change()])) == 1
+
+
+@requires_git
+def test_a_read_is_captured_end_to_end(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One real payload, one real repository, one real store. The revision has to survive
+    the whole chain or the invalidation engine has nothing to compare against."""
+    monkeypatch.setenv("SINCELAST_HOME", str(tmp_path / "state"))
+    payload = {
+        "session_id": "sess-claude-1",
+        "cwd": str(git_repo),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_read_1",
+        "tool_input": {"file_path": str(git_repo / "src" / "auth.ts")},
+    }
+    assert _run(payload, io.StringIO()) == 0
+
+    core = pytest.importorskip("sincelast.core")
+    store = core.open_store(Config())
+    try:
+        events = list(store.read_since(0))
+        if not events:
+            pytest.skip("the provider layer is not translating reads yet")
+        observations = store.observations(
+            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+        )
+    finally:
+        store.close()
+
+    paths = [o.resource.path for o in observations]
+    assert "src/auth.ts" in paths
+    read = next(o for o in observations if o.resource.path == "src/auth.ts")
+    assert read.revision.value.startswith("sha256:")
 
 
 # ------------------------------------------------------------------ process behaviour

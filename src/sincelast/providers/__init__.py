@@ -19,7 +19,19 @@ from ..events import Event
 from ..identity import AgentIdentity
 from . import claude, codex, hookspec, install
 
-__all__ = ["identity_from_payload", "install_plan", "translate_hook", "verify_hooks"]
+__all__ = [
+    "capture",
+    "enrich_payload",
+    "identity_from_payload",
+    "install_plan",
+    "translate_hook",
+    "verify_hooks",
+]
+
+enrich_payload = claude.enrich_payload
+"""Stamp a payload with what a pure translation cannot derive: receipt time, repo roots and
+content revisions. Impure by design and exported by name, so a caller imports it plainly and
+a rename fails at import rather than inside a hook path that exits 0 on every error."""
 
 HOOK_PROVIDERS = frozenset({claude.PROVIDER})
 """Providers with a hook surface. Codex is deliberately absent: it has none, and an adapter
@@ -60,6 +72,24 @@ def translate_hook(
     if not isinstance(payload, dict) or not _has_hook_surface(payload):
         return []
     return claude.translate_hook(config, payload, now=now)
+
+
+def capture(config: Config, payload: dict[str, Any], *, now: datetime | None = None) -> list[Event]:
+    """Enrich then translate. **This is what a hook entry point should call.**
+
+    ``translate_hook`` is pure and cannot read a file, so on its own it records no reads: a
+    revision needs the disk. Rather than have it enrich internally, the impure composition is
+    named. The distinction is not stylistic -- a ``translate_hook`` that hashed the disk
+    whenever a payload lacked revisions would produce a *different event, under a different
+    idempotency key*, depending on whether the fixture's path happened to exist on the machine
+    running it, and the suite's determinism would become an accident of the test environment.
+
+    So: ``capture`` for production, ``translate_hook`` for anything that must be reproducible.
+    Callers cannot forget the ordering because there is nothing to order.
+    """
+    if not isinstance(payload, dict) or not _has_hook_surface(payload):
+        return []
+    return claude.translate_hook(config, claude.enrich_payload(payload, at=now), now=now)
 
 
 def install_plan(config: Config, project_dir: str) -> list[str]:

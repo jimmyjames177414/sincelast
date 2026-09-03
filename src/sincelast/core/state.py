@@ -28,7 +28,7 @@ stays in the log where it can be inspected; it simply does not become a dependen
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -277,6 +277,43 @@ def collapse_intents(intents: Sequence[WriteIntent]) -> list[WriteIntent]:
     return sorted(newest.values(), key=lambda i: (to_utc(i.at), i.resource.path))
 
 
+# --------------------------------------------------------------------------- ledgers
+
+
+def fold_decisions(decisions: Iterable[Decision], *, active_only: bool = True) -> list[Decision]:
+    """Latest event per decision id wins; ``active_only`` drops the ones no longer in force.
+
+    A decision that names its successor is not active even if its own status still says so.
+    The two say the same thing and disagreeing about which one is authoritative is how a
+    ledger starts reporting constraints that were lifted.
+    """
+    latest: dict[str, Decision] = {}
+    for decision in decisions:
+        latest[decision.id] = decision
+    ordered = sorted(latest.values(), key=lambda d: (to_utc(d.at), d.id))
+    if not active_only:
+        return ordered
+    return [
+        decision
+        for decision in ordered
+        if decision.status is DecisionStatus.ACTIVE and decision.superseded_by is None
+    ]
+
+
+def fold_leases(
+    pairs: Iterable[tuple[Lease, bool]], *, now: datetime, held_only: bool = True
+) -> list[Lease]:
+    """Latest acquire or release per resource. ``pairs`` is ``(lease, was_released)``."""
+    latest: dict[str, tuple[Lease, bool]] = {}
+    for lease, released in pairs:
+        latest[lease.resource] = (lease, released)
+    ordered = sorted(latest.values(), key=lambda pair: pair[0].resource)
+    if not held_only:
+        return [lease for lease, _ in ordered]
+    moment = to_utc(now)
+    return [lease for lease, released in ordered if not released and lease.is_live(moment)]
+
+
 # --------------------------------------------------------------------------- projection
 
 
@@ -396,6 +433,11 @@ def project_state(
             observation = decode_observation(event.payload)
             if observation is None:
                 undecodable += 1
+            elif repo_root is not None and observation.resource.repo_root != repo_root:
+                # The event is scoped to this tree but the resource belongs to another one.
+                # A worktree shares every repo-relative path with its repository, so counting
+                # it here would answer a question about one tree with a read from the other.
+                undecodable += 1
             elif at.timestamp() >= read_cutoff:
                 accumulator.reads.append(observation)
         elif event.kind is EventKind.WRITE_INTENT:
@@ -435,16 +477,8 @@ def project_state(
         for intent in collapse_intents(intents)
         if intent.is_live(moment) and _process_not_dead(intent.agent, is_alive)
     )
-    active_decisions = tuple(
-        decision
-        for decision in sorted(decisions.values(), key=lambda d: (to_utc(d.at), d.id))
-        if decision.status is DecisionStatus.ACTIVE and decision.superseded_by is None
-    )
-    held_leases = tuple(
-        lease
-        for lease, released in sorted(leases.values(), key=lambda pair: pair[0].resource)
-        if not released and lease.is_live(moment)
-    )
+    active_decisions = tuple(fold_decisions(decisions.values()))
+    held_leases = tuple(fold_leases(leases.values(), now=moment))
 
     return ProjectedState(
         at=moment,

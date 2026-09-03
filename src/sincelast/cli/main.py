@@ -55,6 +55,14 @@ __all__ = ["main"]
 EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_ATTENTION = 2
+EXIT_UNVERIFIED = 3
+"""Distinct from ATTENTION on purpose. ``2`` means "I looked and found something"; ``3``
+means "I could not look". Returning ``0`` for the second would let a ``sincelast check`` in a
+pre-commit hook pass silently on a machine where the hooks never fired -- the specific reason
+someone would put it there, defeated. Collapsing the two into ``2`` would make "needs
+attention" untrustworthy in the other direction, so the exit code carries *confidence*
+alongside findings, and ``CoherenceCheck.coherent`` stays a true statement about findings
+alone."""
 
 HOOK_SETTINGS: dict[str, Any] = {
     "hooks": {
@@ -180,6 +188,26 @@ def _agent_keys(events: Sequence[Event]) -> list[str]:
     return [key for key, _ in sorted(seen.items(), key=lambda item: item[1])]
 
 
+def _identities(events: Sequence[Event]) -> dict[str, AgentIdentity]:
+    """Full identities recovered from the log, keyed by ``AgentIdentity.key``.
+
+    A payload carries the whole identity -- provider, session, pid, ``create_time``, label --
+    under ``agent``, ``author`` or ``owner``, which is the same set the store looks for.
+    Rebuilding one from the key alone loses the pid and the provider's own name for the
+    session, so the key is only the fallback.
+    """
+    found: dict[str, AgentIdentity] = {}
+    for event in events:
+        if not event.agent_key or not isinstance(event.payload, dict):
+            continue
+        for field in ("agent", "author", "owner"):
+            raw = event.payload.get(field)
+            if isinstance(raw, dict):
+                found[event.agent_key] = demo_module.agent_from_json(raw)
+                break
+    return found
+
+
 def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
     """Whose coherence to report on, and what to warn about the choice.
 
@@ -241,7 +269,7 @@ def _live_check(
             degraded=tuple(degraded),
         )
 
-    identity = _agent_from_key(agent_key)
+    identity = _identities(events).get(agent_key) or _agent_from_key(agent_key)
     store, problem = _open_store(config)
     if problem:
         return CoherenceCheck(
@@ -250,18 +278,18 @@ def _live_check(
     try:
         from .. import gitscan, relevance
 
-        observations = store.observations(
-            agent_key, repo_root=repo_root, since_s=config.dependency_ttl_s
+        observations = hook_module.latest_observations(
+            store.observations(agent_key, repo_root=repo_root, since_s=config.dependency_ttl_s)
         )
         known = {o.resource.path: o.revision for o in observations}
+        if observations and gitscan.REPO_RESOURCE_PATH not in known:
+            degraded.append(
+                "no base commit has been recorded for this agent, so a `git checkout` or "
+                "`git reset` under it cannot be detected. It is stamped on capture, so one "
+                "more tool call in this repository clears this."
+            )
         changes = gitscan.changes_since(config, repo_root, known)
-        invalidations = []
-        for change in changes:
-            for observation in observations:
-                found = relevance.classify(observation, change)
-                if found is not None:
-                    invalidations.append(found)
-                    break
+        invalidations = hook_module.strongest_invalidations(relevance, observations, changes)
         intents = store.write_intents(repo_root=repo_root)
         moment = _now()
         conflicts = relevance.detect_collisions(intents, moment)
@@ -307,7 +335,9 @@ def _emit_check(
                 limit=_limit(args),
             ),
         )
-    return EXIT_OK if check.coherent else EXIT_ATTENTION
+    if not check.coherent:
+        return EXIT_ATTENTION
+    return EXIT_UNVERIFIED if check.degraded else EXIT_OK
 
 
 def _limit(args: argparse.Namespace) -> int:
@@ -367,21 +397,7 @@ def _status_data(
             finally:
                 _close(store)
 
-    labels: dict[str, str] = {}
-    for event in events:
-        if not event.agent_key or not isinstance(event.payload, dict):
-            continue
-        # Any payload may carry an identity -- ``agent``, ``author`` or ``owner`` -- and the
-        # provider's own display string is better than one rebuilt from the key.
-        for field in ("agent", "author", "owner"):
-            raw = event.payload.get(field)
-            if isinstance(raw, dict):
-                labels[event.agent_key] = demo_module.agent_from_json(raw).display
-                break
-        else:
-            display = event.payload.get("display")
-            if isinstance(display, str) and display:
-                labels[event.agent_key] = display
+    labels = {key: identity.display for key, identity in _identities(events).items()}
     agents = [
         {
             "agent_key": key,

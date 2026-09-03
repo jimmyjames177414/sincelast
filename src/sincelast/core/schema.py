@@ -33,7 +33,15 @@ from pathlib import Path
 
 from ..errors import StoreUnavailable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
+"""3 added ``counters``, which backs the fencing-token allocator.
+
+2 split ``resource_root`` out of the event's own ``repo_root``.
+
+They are not the same thing and a worktree is where they part company: a repository and a
+worktree of it share every repo-relative path, so an event scoped to one tree can carry a
+resource belonging to another. Keying a dependency on the event's root silently mixed the
+two -- see ``store.observations``."""
 
 DB_FILENAME = "events.db"
 
@@ -62,6 +70,7 @@ CREATE TABLE IF NOT EXISTS events (
     idempotency_key  TEXT    NOT NULL UNIQUE,
     schema_version   TEXT    NOT NULL,
     payload          TEXT    NOT NULL,
+    resource_root    TEXT,
     resource_path    TEXT,
     revision         TEXT
 );
@@ -70,13 +79,18 @@ CREATE INDEX IF NOT EXISTS ix_events_repo_seq
     ON events (repo_root, seq);
 
 CREATE INDEX IF NOT EXISTS ix_events_observe
-    ON events (kind, agent_key, repo_root, resource_path, revision, at_epoch, seq);
+    ON events (kind, agent_key, resource_root, resource_path, revision, at_epoch, seq);
 
 CREATE INDEX IF NOT EXISTS ix_events_kind_repo_at
     ON events (kind, repo_root, at_epoch);
 
 CREATE INDEX IF NOT EXISTS ix_events_at_epoch
     ON events (at_epoch);
+
+CREATE TABLE IF NOT EXISTS counters (
+    scope TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,

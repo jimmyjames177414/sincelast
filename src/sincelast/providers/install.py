@@ -41,11 +41,11 @@ from .hookspec import HookRegistration, settings_fragment
 __all__ = [
     "SILENT_FAILURE_MODES",
     "evidence_path",
-    "summarise_events",
     "install_plan",
     "read_evidence",
     "record_hook_fired",
     "settings_files",
+    "summarise_events",
     "verify_hooks",
 ]
 

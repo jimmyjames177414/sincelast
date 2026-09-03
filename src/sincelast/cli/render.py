@@ -45,6 +45,17 @@ WIDTH = 96
 _LABEL_W = 8
 _INDENT = " " * (2 + _LABEL_W)
 
+
+def _label(text: str) -> str:
+    """Severity padded to the column, with at least one space after it.
+
+    ``CRITICAL`` is exactly the column width, so plain ``ljust`` ran it into the path:
+    ``CRITICALsrc/auth.ts``. HIGH and MEDIUM keep the documented 8-column form; the one
+    label that cannot fit overflows by a single space rather than widening every row.
+    """
+    return text.ljust(_LABEL_W) if len(text) < _LABEL_W else text + " "
+
+
 _RESET = "\033[0m"
 _BOLD = "\033[1m"
 _DIM = "\033[2m"
@@ -101,8 +112,16 @@ def _wrap(text: str, indent: str, subsequent: str | None = None) -> list[str]:
     body = " ".join(text.split())
     if not body:
         return []
+    # Neither breaking on hyphens nor splitting long words: a repository path is one token,
+    # and a reason that chops ``/home/dev/src/web-api`` across three lines is harder to read
+    # than one that overflows the margin.
     return textwrap.wrap(
-        body, width=WIDTH, initial_indent=indent, subsequent_indent=subsequent or indent
+        body,
+        width=WIDTH,
+        initial_indent=indent,
+        subsequent_indent=subsequent or indent,
+        break_long_words=False,
+        break_on_hyphens=False,
     ) or [indent + body]
 
 
@@ -121,7 +140,7 @@ def _headline_color(check: CoherenceCheck) -> str:
 
 
 def _invalidation_lines(inv: Invalidation, *, color: bool) -> list[str]:
-    label = inv.relevance.value.ljust(_LABEL_W)
+    label = _label(inv.relevance.value)
     head = "  " + _paint(label, _RELEVANCE_COLOR[inv.relevance], color=color) + inv.resource.path
     lines = [head]
     lines.extend(_wrap(inv.reason, _INDENT))
@@ -129,7 +148,7 @@ def _invalidation_lines(inv: Invalidation, *, color: bool) -> list[str]:
 
 
 def _conflict_lines(conflict: Conflict, *, color: bool) -> list[str]:
-    label = conflict.relevance.value.ljust(_LABEL_W)
+    label = _label(conflict.relevance.value)
     head = (
         "  "
         + _paint(label, _RELEVANCE_COLOR[conflict.relevance], color=color)
@@ -234,6 +253,15 @@ def render_injection(
     a captured shell command can carry a secret and this text is handed straight back to
     the model.
     """
+    # A check that could not run says so, and says nothing else. "0 of your reads may be
+    # stale" reads as an all-clear, and a suppressed count of zero implies a filter that ran.
+    # Both are the silent false negative this whole module exists to prevent.
+    if not check.invalidations and not check.conflicts and check.degraded:
+        blind = [f"sincelast: could NOT verify your reads before this {check.action.value}."]
+        for reason in check.degraded[:2]:
+            blind.append("  " + " ".join(reason.split())[:110])
+        return "\n".join(blind)[:max_chars]
+
     head = (
         f"sincelast: {len(check.invalidations)} of your reads may be stale "
         f"before this {check.action.value}."
@@ -252,7 +280,10 @@ def render_injection(
         hidden = len(check.conflicts) - 1
         tail = f" (+{hidden} more)" if hidden else ""
         lines.append(f"  CONFLICT {worst.kind.value}: {worst.summary}{tail}")
-    lines.append(f"  {check.suppressed} peer events suppressed. Re-read the files above first.")
+    plural = "" if check.suppressed == 1 else "s"
+    lines.append(
+        f"  {check.suppressed} peer event{plural} suppressed. Re-read the files above first."
+    )
     if check.degraded:
         first = " ".join(check.degraded[0].split())
         lines.append("  partial view: " + first[:80].rstrip())

@@ -494,3 +494,184 @@ def test_one_tool_use_id_produces_two_keys_the_store_will_not_collapse(config: C
     (change,) = translate_hook(config, payload("claude_post_edit"))
     assert intent.idempotency_key == "write_intent:toolu_edit_1"
     assert change.idempotency_key == "change:toolu_edit_1"
+
+
+def test_a_file_matched_twice_is_one_observation(config: Config) -> None:
+    """A file listed twice by one search is one read. The store would keep the first and
+    return both, so nothing breaks -- but summarise_events would report an observation that
+    never landed, and that count is what tells doctor whether reads are being captured."""
+    raw = payload("claude_post_grep")
+    raw["tool_response"]["filenames"] = [
+        f"{REPO}/src/auth.ts",
+        f"{REPO}/src/auth.ts",
+        f"{REPO}/src/cache.ts",
+    ]
+    events = translate_hook(config, raw)
+    assert [e.payload["resource"]["path"] for e in events] == ["src/auth.ts", "src/cache.ts"]
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "claude_post_read",
+        "claude_post_grep",
+        "claude_pre_edit",
+        "claude_post_edit",
+        "claude_pre_bash_secret",
+        "claude_session_start",
+        "claude_subagent_read",
+        "claude_file_changed",
+        "claude_user_prompt_submit",
+    ],
+)
+def test_no_payload_emits_two_events_under_one_key(config: Config, fixture: str) -> None:
+    """The generalised rule: kind is the floor, not the whole rule. Any two events that can
+    both exist for one tool_use_id need distinct keys, and a duplicate key hands back the
+    FIRST row stored -- so ordering decides which one wins, not recency."""
+    events = translate_hook(config, payload(fixture))
+    keys = [event.idempotency_key for event in events]
+    assert len(keys) == len(set(keys)), f"{fixture} emitted a duplicate key: {keys}"
+
+
+def test_one_search_matching_two_worktrees_keeps_both(config: Config) -> None:
+    """The lossy collision shape: two different resources under one key.
+
+    A Grep can match `src/auth.ts` in the primary checkout and in a worktree. They share a
+    repo-relative path and are not the same file. Keyed on the path alone they collide, and
+    a duplicate key keeps whichever the store saw first -- so the second read is gone, with
+    `append` still reporting success for both. Exactly the setup this project exists for.
+    """
+    raw = payload("claude_post_grep")
+    raw["repo_roots"] = [WORKTREE, REPO]
+    raw["tool_response"]["filenames"] = [f"{REPO}/src/auth.ts", f"{WORKTREE}/src/auth.ts"]
+    raw["revisions"] = {
+        f"{REPO}/src/auth.ts": {"value": "sha256:" + "a" * 64, "kind": "content"},
+        f"{WORKTREE}/src/auth.ts": {"value": "sha256:" + "b" * 64, "kind": "content"},
+    }
+    events = translate_hook(config, raw)
+
+    assert len(events) == 2
+    assert {e.repo_root for e in events} == {path_key(REPO), path_key(WORKTREE)}
+    assert len({e.idempotency_key for e in events}) == 2, "one key here silently loses a read"
+
+
+# --------------------------------------------------------------- the composed entry point
+
+
+def test_capture_enriches_and_translates_so_a_caller_cannot_forget(
+    config: Config, tmp_path: Path
+) -> None:
+    """What a hook entry point should call. No manual enrichment, no ordering to get wrong."""
+    from sincelast.core.state import decode_observation
+    from sincelast.identity import content_revision
+    from sincelast.providers import capture
+
+    root = real_tree(tmp_path)
+    target = root / "src" / "auth.ts"
+    raw = {
+        "session_id": "sess-claude-1",
+        "cwd": str(root),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_capture_1",
+        "tool_input": {"file_path": str(target)},
+    }
+    (event,) = capture(config, raw)
+    observation = decode_observation(event.payload)
+
+    assert observation is not None, "capture must produce a dependency with no help"
+    assert observation.revision.value == content_revision(target.read_bytes())
+    assert observation.resource.path == "src/auth.ts"
+
+
+def test_capture_needs_no_timestamp_because_it_stamps_one(config: Config, tmp_path: Path) -> None:
+    from sincelast.providers import capture
+
+    root = real_tree(tmp_path)
+    raw = {
+        "session_id": "sess-claude-1",
+        "cwd": str(root),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_use_id": "toolu_capture_2",
+        "tool_input": {"file_path": str(root / "src" / "auth.ts")},
+    }
+    assert translate_hook(config, raw) == [], "the bare pure call has no time to work from"
+    (event,) = capture(config, raw)
+    assert event.kind is EventKind.WRITE_INTENT
+    assert event.at.tzinfo is not None
+
+
+def test_capture_does_not_mutate_the_payload(config: Config, tmp_path: Path) -> None:
+    from sincelast.providers import capture
+
+    root = real_tree(tmp_path)
+    raw = {
+        "session_id": "sess-claude-1",
+        "cwd": str(root),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_capture_3",
+        "tool_input": {"file_path": str(root / "src" / "auth.ts")},
+    }
+    capture(config, raw)
+    assert "revisions" not in raw
+    assert "timestamp" not in raw
+
+
+def test_translate_hook_stays_pure_and_never_reads_the_disk(config: Config, tmp_path: Path) -> None:
+    """The boundary that makes the rest of this file reproducible.
+
+    If translate_hook enriched internally, this same payload would yield a revision, a
+    different event and a different idempotency key on a machine where the path exists --
+    so the suite's determinism would be an accident of the test environment rather than a
+    property of the function.
+    """
+    root = real_tree(tmp_path)
+    raw = {
+        "session_id": "sess-claude-1",
+        "cwd": str(root),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_pure_1",
+        "tool_input": {"file_path": str(root / "src" / "auth.ts")},
+        "timestamp": "2026-09-03T12:00:00Z",
+    }
+    (event,) = translate_hook(config, raw)
+    assert event.payload["revision"] is None, "the file is right there and must not be read"
+    assert event.idempotency_key.endswith(":norev")
+
+
+def test_the_documented_entry_points_are_exported() -> None:
+    """Agent 5 reached enrich_payload through getattr with a fallback. A getattr fallback
+    turns a rename into a runtime failure inside a hook path that exits 0 on any error, so
+    reads would simply stop being captured with nothing raised anywhere."""
+    from sincelast import providers
+
+    for name in ("capture", "enrich_payload", "translate_hook", "verify_hooks", "install_plan"):
+        assert name in providers.__all__, name
+        assert callable(getattr(providers, name)), name
+
+
+def test_the_event_root_and_the_resource_root_never_disagree(config: Config) -> None:
+    """A cross-layer invariant that became load-bearing in the store.
+
+    The store denormalises `resource_root` from `payload["resource"]["repo_root"]` and keys
+    `observations()` and both compaction rules on it, while `Event.repo_root` names the tree
+    the event is filed under. When those two disagree, a read in one tree can be returned as
+    a dependency of another, and compaction can delete a live dependency it grouped wrongly.
+    They agree here by construction -- both come from the resolved target -- and this holds
+    that, including for a write whose target is in a different tree from the session's cwd.
+    """
+    for name in sorted(p.stem for p in FIXTURES.glob("*.json")):
+        for event in translate_hook(config, payload(name)):
+            resource = event.payload.get("resource")
+            if isinstance(resource, dict):
+                assert resource["repo_root"] == event.repo_root, name
+
+
+def test_a_cross_worktree_write_names_the_worktree_on_both(config: Config) -> None:
+    (event,) = translate_hook(config, payload("claude_write_other_worktree"))
+    assert event.repo_root == path_key(WORKTREE)
+    assert event.payload["resource"]["repo_root"] == path_key(WORKTREE)
+    assert path_key(REPO) not in (event.repo_root, event.payload["resource"]["repo_root"])

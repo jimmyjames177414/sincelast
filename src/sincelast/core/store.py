@@ -44,19 +44,52 @@ from typing import Any
 from ..config import Config
 from ..errors import ContractError, StoreUnavailable
 from ..events import Event, EventKind
-from ..model import Observation, WriteIntent
+from ..model import Decision, Lease, Observation, WriteIntent
 from . import EventStore, schema
 from .liveness import is_dead
 from .state import (
     collapse_intents,
     collapse_reads,
+    decode_decision,
+    decode_lease,
     decode_observation,
     decode_write_intent,
     epoch_seconds,
+    fold_decisions,
+    fold_leases,
     parse_datetime,
 )
 
 _READ_KINDS_SQL = "('observe', 'refresh')"
+
+_SUPERSEDED_UNREVISIONED_READS_SQL = f"""
+SELECT seq FROM events AS e
+WHERE e.kind IN {_READ_KINDS_SQL}
+  AND e.resource_path IS NOT NULL
+  AND e.revision IS NULL
+  AND EXISTS (
+      SELECT 1 FROM events AS newer
+      WHERE newer.kind IN {_READ_KINDS_SQL}
+        AND newer.revision IS NULL
+        AND newer.agent_key = e.agent_key
+        AND newer.resource_root = e.resource_root
+        AND newer.resource_path = e.resource_path
+        AND (newer.at_epoch > e.at_epoch
+             OR (newer.at_epoch = e.at_epoch AND newer.seq > e.seq))
+  )
+"""
+"""Reads that arrived with no revision, superseded by a later one of the same resource.
+
+A read with no revision can never be a dependency -- there is nothing to compare a change
+against -- so its only value is diagnostic: it is the evidence that reads are arriving
+unenriched. One per resource carries that evidence; the rest are pure volume, and when
+enrichment is misconfigured *every* read is one of these, at full read volume, which is
+exactly the growth the revisioned rule exists to prevent.
+
+Grouped without a revision, and deliberately not superseded by a revisioned read of the same
+resource. Enrichment can fail intermittently, and erasing the marker as soon as one good read
+lands would hide that.
+"""
 
 _SUPERSEDED_READS_SQL = f"""
 SELECT seq FROM events AS e
@@ -67,7 +100,7 @@ WHERE e.kind IN {_READ_KINDS_SQL}
       SELECT 1 FROM events AS newer
       WHERE newer.kind IN {_READ_KINDS_SQL}
         AND newer.agent_key = e.agent_key
-        AND newer.repo_root = e.repo_root
+        AND newer.resource_root = e.resource_root
         AND newer.resource_path = e.resource_path
         AND newer.revision = e.revision
         AND (newer.at_epoch > e.at_epoch
@@ -185,8 +218,9 @@ class SqliteEventStore(EventStore):
             for row in rows:
                 conn.execute(
                     "INSERT INTO events (kind, at, at_epoch, agent_key, repo_root,"
-                    " idempotency_key, schema_version, payload, resource_path, revision)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " idempotency_key, schema_version, payload, resource_root, resource_path,"
+                    " revision)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     " ON CONFLICT (idempotency_key) DO NOTHING",
                     row,
                 )
@@ -208,7 +242,7 @@ class SqliteEventStore(EventStore):
             raise ContractError(
                 f"event {event.idempotency_key!r} has a payload that is not JSON: {exc}"
             ) from exc
-        resource_path, revision = _denormalise(event)
+        resource_root, resource_path, revision = _denormalise(event)
         return (
             event.kind.value,
             at.isoformat(),
@@ -218,6 +252,7 @@ class SqliteEventStore(EventStore):
             event.idempotency_key,
             event.schema,
             payload,
+            resource_root,
             resource_path,
             revision,
         )
@@ -280,7 +315,7 @@ class SqliteEventStore(EventStore):
             cursor = conn.execute(
                 f"SELECT {schema.EVENT_COLUMNS} FROM events"
                 f" WHERE kind IN {_READ_KINDS_SQL}"
-                "   AND agent_key = ? AND repo_root = ? AND at_epoch >= ?"
+                "   AND agent_key = ? AND resource_root = ? AND at_epoch >= ?"
                 "   AND resource_path IS NOT NULL AND revision IS NOT NULL"
                 " ORDER BY seq",
                 (agent_key, repo_root, cutoff),
@@ -328,15 +363,111 @@ class SqliteEventStore(EventStore):
             if intent.is_live(now) and not is_dead(intent.agent.pid, intent.agent.create_time)
         ]
 
+    # ------------------------------------------------------------------ tokens
+
+    def next_token(self, scope: str) -> int:
+        """Allocate the next fencing token for ``scope``. Strictly increasing, never reused.
+
+        Here for the same reason ``seq`` is: several processes contend and only the store can
+        order them. A caller that reads the highest existing token and writes ``max + 1`` has
+        a read-modify-write race, and the consequence is not a merely weaker lease -- it is a
+        lease that provides no protection at all. A fencing token's whole purpose is that a
+        holder resuming after expiry can be rejected by comparing tokens; if two holders can
+        carry the same one, the comparison proves nothing. Measured with eight processes
+        synchronised across the read: all eight were told they held the lease with token 1.
+
+        The counter lives in its own table rather than being derived from the log, because a
+        derived one would be reset by ``compact()`` and start reissuing tokens it had already
+        handed out. Scoped by name so a token means something to the resource it guards.
+        """
+        with self._write() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO counters (scope, value) VALUES (?, 1)"
+                    " ON CONFLICT (scope) DO UPDATE SET value = value + 1",
+                    (scope,),
+                )
+                row = conn.execute(
+                    "SELECT value FROM counters WHERE scope = ?", (scope,)
+                ).fetchone()
+            except sqlite3.Error as exc:
+                raise StoreUnavailable(f"cannot allocate a fencing token: {exc}") from exc
+        if row is None:  # pragma: no cover - the row was just written in this transaction
+            raise StoreUnavailable(f"fencing token for {scope!r} vanished after being written")
+        return int(row[0])
+
+    # ------------------------------------------------------------------ ledgers
+
+    def decisions(self, *, repo_root: str, active_only: bool = True) -> list[Decision]:
+        """The decision ledger. Latest event per decision id wins.
+
+        Here rather than in the caller so there is one decoder for a decision payload. Two
+        would drift, and a ledger that disagrees with itself about which constraints are in
+        force is worse than one nobody consults.
+        """
+        decoded = [
+            decision
+            for decision in (
+                decode_decision(event.payload)
+                for event in self._events_of_kind(EventKind.DECISION, repo_root)
+            )
+            if decision is not None
+        ]
+        return fold_decisions(decoded, active_only=active_only)
+
+    def leases(self, *, repo_root: str, held_only: bool = True) -> list[Lease]:
+        """Leases, most recent acquire or release per resource.
+
+        A lease is held when its latest event was an acquire and its TTL has not run out.
+        Liveness of the holder is deliberately *not* consulted: a lease is a time-bounded
+        claim and its fencing token is what makes a late holder rejectable, so expiry is the
+        mechanism. That is the opposite of a write intent, where a dead claimant must release
+        its hold early -- see ``write_intents``.
+        """
+        pairs = [
+            (lease, event.kind is EventKind.LEASE_RELEASE)
+            for lease, event in (
+                (decode_lease(event.payload), event) for event in self._lease_events(repo_root)
+            )
+            if lease is not None
+        ]
+        return fold_leases(pairs, now=self._clock(), held_only=held_only)
+
+    def _events_of_kind(self, kind: EventKind, repo_root: str) -> list[Event]:
+        conn = self._connection()
+        try:
+            rows = conn.execute(
+                f"SELECT {schema.EVENT_COLUMNS} FROM events"
+                " WHERE kind = ? AND repo_root = ? ORDER BY seq",
+                (kind.value, repo_root),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise StoreUnavailable(f"cannot read {kind.value} events: {exc}") from exc
+        return [_row_to_event(row) for row in rows]
+
+    def _lease_events(self, repo_root: str) -> list[Event]:
+        conn = self._connection()
+        try:
+            rows = conn.execute(
+                f"SELECT {schema.EVENT_COLUMNS} FROM events"
+                " WHERE kind IN (?, ?) AND repo_root = ? ORDER BY seq",
+                (EventKind.LEASE_ACQUIRE.value, EventKind.LEASE_RELEASE.value, repo_root),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise StoreUnavailable(f"cannot read lease events: {exc}") from exc
+        return [_row_to_event(row) for row in rows]
+
     # ------------------------------------------------------------------ compaction
 
     def compact(self, *, keep_s: float) -> int:
         """Drop superseded reads and everything past the horizon. Returns rows removed.
 
-        Two rules, in this order. A read that a later read of the same resource at the same
+        Three rules, in this order. A read that a later read of the same resource at the same
         revision has superseded is dropped whatever its age -- that is the repeat-read
-        collapse made permanent, and reads are the volume. Then everything older than
-        ``keep_s`` goes, of every kind.
+        collapse made permanent, and reads are the volume. A read that arrived with no
+        revision is dropped on the same basis, grouped by resource alone, keeping the most
+        recent as the marker that enrichment is not producing revisions. Then everything
+        older than ``keep_s`` goes, of every kind.
 
         Safe to run while hooks are appending: it is one ``BEGIN IMMEDIATE`` transaction, so
         concurrent writers wait rather than fail, and readers on WAL keep their snapshot.
@@ -347,6 +478,10 @@ class SqliteEventStore(EventStore):
         with self._write() as conn:
             try:
                 superseded = [int(row[0]) for row in conn.execute(_SUPERSEDED_READS_SQL).fetchall()]
+                superseded += [
+                    int(row[0])
+                    for row in conn.execute(_SUPERSEDED_UNREVISIONED_READS_SQL).fetchall()
+                ]
                 removed = _delete_seqs(conn, superseded)
                 cursor = conn.execute("DELETE FROM events WHERE at_epoch < ?", (cutoff,))
                 removed += max(cursor.rowcount, 0)
@@ -398,20 +533,28 @@ def _row_to_event(row: sqlite3.Row) -> Event:
     )
 
 
-def _denormalise(event: Event) -> tuple[str | None, str | None]:
-    """Lift the two queryable fields out of the payload into columns.
+def _denormalise(event: Event) -> tuple[str | None, str | None, str | None]:
+    """Lift the queryable fields out of the payload into columns.
 
-    Only these two, and only for the kinds that have them. Everything else stays in the JSON
-    blob: the store must never hold file contents, and every column added here is one more
-    place the payload contract can be violated silently.
+    Only these three, and only for the kinds that have them. Everything else stays in the
+    JSON blob: the store must never hold file contents, and every column added here is one
+    more place the payload contract can be violated silently.
+
+    ``resource_root`` comes from the resource, not from ``Event.repo_root``, and the
+    difference is load-bearing. A repository and a worktree of it share every repo-relative
+    path, so ``src/auth.ts`` names two different files in two different trees. Scoping a
+    dependency by the event's root would let a read in one tree answer a question about the
+    other -- and, worse, let compaction treat the two as the same read and destroy one.
     """
     payload = event.payload
     resource = payload.get("resource") if isinstance(payload, dict) else None
     path = resource.get("path") if isinstance(resource, dict) else None
     resource_path = path if isinstance(path, str) else None
+    root = resource.get("repo_root") if isinstance(resource, dict) else None
+    resource_root = root if isinstance(root, str) else None
     revision_value: str | None = None
     if event.kind in (EventKind.OBSERVE, EventKind.REFRESH):
         revision = payload.get("revision") if isinstance(payload, dict) else None
         value = revision.get("value") if isinstance(revision, dict) else None
         revision_value = value if isinstance(value, str) else None
-    return resource_path, revision_value
+    return resource_root, resource_path, revision_value

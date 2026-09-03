@@ -99,9 +99,56 @@
         },
         "relevance": "HIGH",
         "signal": "same_resource",
-        "reason": "you read this at 66c88a1; codex/payments changed it to 66ffb19",
+        "reason": "you read this at 66c88a1; it is now 66ffb19 (changed by codex/payments)",
         "state": "STALE",
         "observed_at": "2026-09-03T12:02:00+00:00"
+      },
+      {
+        "id": "claude:sess-claude-1:-|/home/dev/src/web-api::src/config.ts|2026-09-03T12:25:00+00:00",
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/config.ts"
+        },
+        "observed": {
+          "value": "sha256:d5990c05b89848fe45626da34f04a113c4a2356ce31c62d4ba239ae9dd12e9f8",
+          "kind": "content"
+        },
+        "current": {
+          "value": "sha256:c3e4a30084dd390388b9aed1efd8876c335059a040767599dadd38b51153d39b",
+          "kind": "content"
+        },
+        "change": {
+          "resource": {
+            "repo_root": "/home/dev/src/web-api",
+            "path": "src/config.ts"
+          },
+          "before": {
+            "value": "sha256:d5990c05b89848fe45626da34f04a113c4a2356ce31c62d4ba239ae9dd12e9f8",
+            "kind": "content"
+          },
+          "after": {
+            "value": "sha256:c3e4a30084dd390388b9aed1efd8876c335059a040767599dadd38b51153d39b",
+            "kind": "content"
+          },
+          "at": "2026-09-03T12:25:00+00:00",
+          "by": null,
+          "source": "git",
+          "tool_use_id": null
+        },
+        "relevance": "HIGH",
+        "signal": "same_resource",
+        "reason": "you read this at d5990c0; it is now c3e4a30 (author unknown)",
+        "state": "STALE",
+        "observed_at": "2026-09-03T12:03:30+00:00"
       },
       {
         "id": "claude:sess-claude-1:-|/home/dev/src/web-api::tests/auth.test.ts|2026-09-03T12:26:00+00:00",
@@ -305,6 +352,38 @@
     },
     {
       "seq": 5,
+      "kind": "observe",
+      "at": "2026-09-03T12:03:30+00:00",
+      "agent_key": "claude:sess-claude-1:-",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "toolu_demo_read_config",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "agent": {
+          "provider": "claude",
+          "session_id": "sess-claude-1",
+          "pid": 4242,
+          "create_time": 1788000000.0,
+          "agent_id": null,
+          "agent_type": null,
+          "label": "web-api"
+        },
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/config.ts"
+        },
+        "revision": {
+          "value": "sha256:d5990c05b89848fe45626da34f04a113c4a2356ce31c62d4ba239ae9dd12e9f8",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:03:30+00:00",
+        "kind": "read",
+        "source": "hook",
+        "tool_use_id": "toolu_demo_read_config"
+      }
+    },
+    {
+      "seq": 6,
       "kind": "session_start",
       "at": "2026-09-03T12:04:30+00:00",
       "agent_key": "codex:sess-codex-9:-",
@@ -327,7 +406,7 @@
       }
     },
     {
-      "seq": 6,
+      "seq": 7,
       "kind": "write_intent",
       "at": "2026-09-03T12:20:00+00:00",
       "agent_key": "claude:sess-claude-1:-",
@@ -355,7 +434,7 @@
       }
     },
     {
-      "seq": 7,
+      "seq": 8,
       "kind": "write_intent",
       "at": "2026-09-03T12:22:00+00:00",
       "agent_key": "codex:sess-codex-9:-",
@@ -383,7 +462,7 @@
       }
     },
     {
-      "seq": 8,
+      "seq": 9,
       "kind": "change",
       "at": "2026-09-03T12:24:00+00:00",
       "agent_key": "codex:sess-codex-9:-",
@@ -418,7 +497,34 @@
       }
     },
     {
-      "seq": 9,
+      "seq": 10,
+      "kind": "change",
+      "at": "2026-09-03T12:25:00+00:00",
+      "agent_key": "",
+      "repo_root": "/home/dev/src/web-api",
+      "idempotency_key": "demo-change-config",
+      "schema": "sincelast/0.1",
+      "payload": {
+        "resource": {
+          "repo_root": "/home/dev/src/web-api",
+          "path": "src/config.ts"
+        },
+        "before": {
+          "value": "sha256:d5990c05b89848fe45626da34f04a113c4a2356ce31c62d4ba239ae9dd12e9f8",
+          "kind": "content"
+        },
+        "after": {
+          "value": "sha256:c3e4a30084dd390388b9aed1efd8876c335059a040767599dadd38b51153d39b",
+          "kind": "content"
+        },
+        "at": "2026-09-03T12:25:00+00:00",
+        "by": null,
+        "source": "git",
+        "tool_use_id": null
+      }
+    },
+    {
+      "seq": 11,
       "kind": "change",
       "at": "2026-09-03T12:26:00+00:00",
       "agent_key": "codex:sess-codex-9:-",
@@ -453,7 +559,7 @@
       }
     },
     {
-      "seq": 10,
+      "seq": 12,
       "kind": "change",
       "at": "2026-09-03T12:27:10+00:00",
       "agent_key": "",
@@ -480,7 +586,7 @@
       }
     },
     {
-      "seq": 11,
+      "seq": 13,
       "kind": "decision",
       "at": "2026-09-03T12:28:00+00:00",
       "agent_key": "claude:sess-claude-1:-",
@@ -512,7 +618,7 @@
       }
     },
     {
-      "seq": 12,
+      "seq": 14,
       "kind": "lease_acquire",
       "at": "2026-09-03T12:29:00+00:00",
       "agent_key": "codex:sess-codex-9:-",
@@ -536,7 +642,7 @@
       }
     },
     {
-      "seq": 13,
+      "seq": 15,
       "kind": "note",
       "at": "2026-09-03T12:30:00+00:00",
       "agent_key": "claude:sess-claude-1:-",

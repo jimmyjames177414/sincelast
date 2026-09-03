@@ -236,6 +236,36 @@ def test_injection_names_the_action() -> None:
     assert "before this commit" in render.render_injection(check)
 
 
+def test_an_unattributed_change_never_renders_as_none() -> None:
+    """``Change.by`` is None whenever the writer had no hook surface, which is the common
+    case. It must read as an unknown author, never as the word None and never as silence."""
+    from conftest import make_change, make_resource
+
+    orphan = make_invalidation(resource=make_resource("src/config.ts"))
+    orphan = dataclasses.replace(
+        orphan,
+        change=make_change(make_resource("src/config.ts"), by=None),
+        reason="you read this at 9f0e1d2; it is now 7c8b3a4 (author unknown)",
+    )
+    assert orphan.change.by is None
+    for renderer in (render.render_check, render.render_diff):
+        out = renderer(make_check(invalidations=[orphan]), color=False)
+        assert "src/config.ts" in out
+        assert "author unknown" in out
+        assert "None" not in out
+
+
+def test_a_blind_injection_says_only_that_it_could_not_look() -> None:
+    """No findings and a degraded reason is not an all-clear. "0 of your reads may be stale"
+    and a suppressed count of zero both imply a filter that ran."""
+    text = render.render_injection(make_check(degraded=["the store could not be opened"]))
+    assert text.startswith("sincelast: could NOT verify your reads")
+    assert "may be stale" not in text
+    assert "suppressed" not in text
+    assert "the store could not be opened" in text
+    assert len(text.splitlines()) <= 3
+
+
 def test_injection_reports_degradation() -> None:
     check = make_check(
         invalidations=[make_invalidation()], degraded=["the store could not be read"]

@@ -73,6 +73,16 @@ un-namespaced key would let the store swallow the second as a duplicate of the f
 change would vanish with nothing logged. Keys are therefore `write_intent:toolu_x`,
 `change:toolu_x` and `observe:toolu_x`, and the store enforces uniqueness on that column alone.
 
+Kind is the floor, not the whole rule. Any two events that can both exist for one
+`tool_use_id` need distinct keys, and the question to ask before reusing one is *could the
+other ever arrive first* -- a duplicate key hands back the **first** row stored, so ordering
+decides which version wins rather than recency. That is why an incomplete observation keys to
+`observe:toolu_x:norev` and a per-file search observation to `observe:toolu_x:<root>::<path>`.
+The root is in there deliberately: one Grep can match `src/auth.ts` in the primary checkout and
+in a worktree, which are two different resources sharing a repo-relative path, and keyed on the
+path alone the second one is silently lost. A file listed twice by one search is deduplicated
+into a single observation before any event is built, since that one really is the same read. `test_no_payload_emits_two_events_under_one_key` holds the rule across every fixture.
+
 With no `tool_use_id`, the key is a hash of content and **never** of a timestamp. The cost is
 stated rather than hidden: two byte-identical reads of an unchanged file collapse into one
 event, which is the repeat-read collapse the performance budget asks for anyway.
@@ -207,19 +217,44 @@ Stated so nobody has to rediscover them:
   surfaces at `PreToolUse`, so registering it would spawn a process per batch for nothing. It is
   available via `registrations(config, include_optional=True)`.
 
+## Ordering is load-bearing, so it is a single call
+
+`enrich_payload` before `translate_hook` is **not** an optimisation, it is a correctness
+constraint: a pure translation cannot read a file, so without it no read carries a revision and
+none becomes a dependency. Rather than rely on a caller remembering, the impure composition has
+a name:
+
+```python
+from sincelast.providers import capture
+events = capture(config, payload)      # enrich, then translate. Nothing to get wrong.
+```
+
+`translate_hook` deliberately does **not** enrich internally, and the reason is measurable
+rather than stylistic. Given a payload with no revisions, an auto-enriching version produces a
+revision, a different event and a *different idempotency key* on a machine where the file
+exists, and none of those on a machine where it does not. Every fixture in this suite addresses
+`/home/dev/...`, so the determinism of 144 tests would become an accident of the test
+environment. `test_translate_hook_stays_pure_and_never_reads_the_disk` pins the boundary.
+
+So: **`capture` in production, `translate_hook` for anything that must be reproducible.**
+
 ## For the CLI layer
 
 ```python
+from sincelast.providers import capture              # enrich + translate; use this one
+from sincelast.providers import enrich_payload       # impure half, when you need it alone
 from sincelast.providers import identity_from_payload, install_plan, translate_hook, verify_hooks
-from sincelast.providers.claude import enrich_payload           # impure: adds time + roots
 from sincelast.providers.codex import codex_sessions            # peer attribution
 from sincelast.providers.hookspec import pre_tool_use_output    # the injection envelope
 from sincelast.providers.install import record_hook_fired, summarise_events  # REQUIRED
 ```
 
-The hook entry point is `enrich_payload`, then `translate_hook`, then
-`record_hook_fired(..., produced=summarise_events(events))`, then the store. `enrich_payload`
-comes first because without it no read is captured at all. `record_hook_fired` is called
-whatever translation returned, because a payload that maps to zero events still proves the
-hook ran -- passing `produced` is what lets `doctor` tell a working hook from a working hook
-that is capturing nothing.
+Every one of these is in `providers.__all__` and imports plainly. None needs `getattr` with a
+fallback -- and a fallback would be actively harmful here, because it turns a rename into a
+runtime failure inside a hook path that exits 0 on any internal error, so reads would stop
+being captured with nothing raised anywhere.
+
+The hook entry point is `capture`, then `record_hook_fired(..., produced=summarise_events(
+events))`, then the store. `record_hook_fired` is called whatever capture returned, because a
+payload that maps to zero events still proves the hook ran -- and passing `produced` is what
+lets `doctor` tell a working hook from a working hook that is capturing nothing.

@@ -284,7 +284,6 @@ def test_missing_or_corrupt_evidence_degrades_quietly(config: Config, project: P
 
 def test_summarise_counts_incomplete_observations_separately() -> None:
     from conftest import make_event
-
     from sincelast.events import EventKind
 
     events = [

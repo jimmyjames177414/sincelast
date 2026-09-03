@@ -438,7 +438,12 @@ def _observe_events(
         if single is not None:
             targets = [single]
     else:
-        matched = _search_targets(payload.get("tool_response"))
+        # Deduplicated before the cap, because a file listed twice is one observation. Two
+        # events sharing a key in one batch is not a correctness problem -- the store keeps
+        # the first and returns both -- but `summarise_events` would count an observation
+        # that never landed, and that number is what tells doctor whether reads are being
+        # captured at all.
+        matched = list(dict.fromkeys(_search_targets(payload.get("tool_response"))))
         targets = matched[:MAX_SEARCH_RESOURCES]
         truncated = max(0, len(matched) - MAX_SEARCH_RESOURCES)
 
@@ -474,11 +479,19 @@ def _observe_events(
         if truncated:
             body["truncated"] = truncated
 
-        # An incomplete observation gets its own key. Sharing one with the complete version
-        # would let whichever arrived first swallow the other, and the one that matters is
-        # always the second.
+        # Two things go in the scope, both because sharing a key loses an event silently.
+        #
+        # The ROOT as well as the path: one Grep can match `src/auth.ts` in the primary
+        # checkout and in a worktree, and those are two different resources. Keyed on the
+        # repo-relative path alone they collide, and the store keeps whichever came first --
+        # the lossy shape, in exactly the multi-worktree setup this project exists for.
+        #
+        # And `norev`, so an incomplete observation cannot swallow the complete version of
+        # the same read. The one that matters is always the second.
         scope = ":".join(
-            part for part in (relative if is_search else "", "" if revision else "norev") if part
+            part
+            for part in (f"{root}::{relative}" if is_search else "", "" if revision else "norev")
+            if part
         )
         events.append(
             _event(

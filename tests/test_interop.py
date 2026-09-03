@@ -119,6 +119,47 @@ def test_a_read_names_the_resource_and_the_revision() -> None:
     assert "read src/auth.ts at abcdef1" in str(row["detail"])
 
 
+def test_the_canonical_payload_shape_is_what_is_read() -> None:
+    """A payload is the model type's own ``to_json()``: ``resource`` is an object, not a
+    path string, and the actor is a nested identity."""
+    from conftest import make_agent, make_change, make_observation
+
+    observation = make_observation()
+    change = make_change(by=make_agent("sess-codex-9", provider="codex", label="payments"))
+    rows = interop.export_rollcall_events(
+        [
+            make_event(EventKind.OBSERVE, payload=observation.to_json(), idempotency_key="a"),
+            make_event(EventKind.CHANGE, payload=change.to_json(), idempotency_key="b"),
+        ]
+    )
+    assert rows[0]["subject"] == "src/auth.ts"
+    assert "claude/sess-cla read src/auth.ts" in str(rows[0]["detail"])
+    assert rows[1]["subject"] == "src/auth.ts"
+    assert "codex/payments changed src/auth.ts" in str(rows[1]["detail"])
+    for row in rows:
+        _validate(row)
+
+
+def test_a_lease_payload_names_its_owner() -> None:
+    from conftest import make_lease
+
+    (row,) = interop.export_rollcall_events(
+        [make_event(EventKind.LEASE_ACQUIRE, payload=make_lease().to_json())]
+    )
+    assert row["subject"] == "db-migration"
+    assert "acquired the db-migration lease" in str(row["detail"])
+
+
+def test_a_decision_payload_names_its_author_and_scope() -> None:
+    from conftest import make_decision
+
+    (row,) = interop.export_rollcall_events(
+        [make_event(EventKind.DECISION, payload=make_decision().to_json())]
+    )
+    assert row["subject"] == "dec-1"
+    assert "src/auth/**" in str(row["detail"])
+
+
 def test_an_unattributed_change_says_so_rather_than_guessing() -> None:
     """A peer with no hook surface, a shell command or an editor leaves no attribution, and
     an unattributed change still invalidates."""

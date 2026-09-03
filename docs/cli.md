@@ -31,23 +31,31 @@ Global flags work before *or* after the subcommand: `--json`, `--demo`, `--no-co
 
 | Code | Meaning |
 |---|---|
-| `0` | Coherent, or a read command that completed |
+| `0` | Coherent |
 | `1` | Usage error, or a write that did not land |
 | `2` | Invalidations or conflicts need attention |
+| `3` | Could not verify -- the check ran degraded |
 
-`check` and `diff` exit `2` on any finding, so they work in a pre-commit hook:
+`check` and `diff` exit non-zero on any finding *or* any degradation, so they work in a
+pre-commit hook:
 
 ```bash
 sincelast check --action commit || exit 1
 ```
 
-`argparse` uses `2` for a usage error; this project reserves `2` for *needs attention*, so
-that is translated to `1`. `doctor` exits `2` when it cannot prove the hooks fire.
+The exit code carries **confidence**, not just findings. `2` means "I looked and found
+something"; `3` means "I could not look" -- hooks that never fired, a store that would not
+open, git unreadable. Returning `0` for the second would let a `sincelast check` pass
+silently on a machine where the tool was never running, which is the specific reason someone
+would put it in a hook, defeated. Collapsing the two into `2` would make "needs attention"
+untrustworthy in the other direction.
 
-**A degraded check with no findings exits `0`** — there is nothing to act on — but it prints
-`UNVERIFIED` and its degradation reasons rather than `COHERENT`, and never claims to have
-checked something it could not see. If you want a hard gate on that, test for the string or
-read `degraded` from `--json`.
+Findings outrank degradation: a check that is both partly blind *and* has something concrete
+to report exits `2`. `CoherenceCheck.coherent` stays a true statement about findings alone,
+so `--json` consumers can tell the two apart via `degraded`.
+
+`argparse` uses `2` for a usage error; this project reserves `2`, so that is translated to
+`1`. `doctor` exits `2` when it cannot prove the hooks fire.
 
 ## Reading the output
 
@@ -76,9 +84,36 @@ Three properties are guaranteed:
   variable both disable it, `--json` never colours, and the frame is ASCII so a console that
   cannot encode what is in the data still prints the warning.
 
-`diff` reports what moved under you. `check` also reports conflicts — write collisions,
-decision conflicts, lease contention — because those are a property of the action you are
+`diff` reports what moved under you. `check` also reports conflicts -- write collisions,
+decision conflicts, lease contention -- because those are a property of the action you are
 about to take rather than of what changed.
+
+## The base commit, and why a checkout is visible
+
+`changes_since` reports a moved base by comparing the current HEAD against a revision stored
+under the reserved resource key `"."`, and that key can only arrive as an observation. The
+provider layer deliberately filters the repository root out of its translation -- it is not a
+file the agent read -- so `sincelast hook` stamps it itself, on capture.
+
+Without it, a `git checkout` or `git reset` in a shared working tree -- the case that swaps
+the tree out from under every other session at once -- is invisible: `known.get(".")` is
+always `None` and the base-moved branch never runs.
+
+It is stamped on `PostToolUse` and deliberately **not** on `PreToolUse`. Stamping the base
+immediately before a check would overwrite the baseline with the very value it is about to be
+compared against, and the alarm could never fire. Until one capture has happened, `check` and
+`diff` say so as a degraded reason rather than silently not looking.
+
+## Whose coherence is reported
+
+The CLI is not an agent, so `check` and `diff` have to answer on someone's behalf. They pick
+**the agent that most recently read something in this repository** -- not simply the most
+recently active one, because an agent with no reads has no dependencies and answering for it
+produces a confident `COHERENT` that means only "this agent never looked at anything".
+
+When more than one agent has live reads, the choice is named as a `degraded` reason. Pass
+`--agent <provider:session:agent>` to answer for a different one; `sincelast status` lists
+the keys.
 
 ## Installing the hooks
 
@@ -110,10 +145,10 @@ No matcher is `*`: one configured that way produced nothing across hundreds of t
 a live session while others in the same file fired normally.
 
 Then run `sincelast doctor`, which proves the hooks fire by observing a real event rather
-than by reading the text you just pasted. Hook failure is silent in at least four ways — an
+than by reading the text you just pasted. Hook failure is silent in at least four ways -- an
 untrusted directory runs no hooks, the trust dialog is skipped entirely under `-p`, a
 settings file that fails validation is ignored without an error, and a matcher can match
-nothing — so a tool that wrote your settings and reported success would be the same shape of
+nothing -- so a tool that wrote your settings and reported success would be the same shape of
 problem this one exists to catch.
 
 ## `sincelast hook`
@@ -139,7 +174,7 @@ Four rules it never breaks:
 
 `additionalContext` is capped at 600 characters and 8 lines: it is spent out of the agent's
 own context window, and volume is how a warning becomes invisible. A captured shell command
-is classified and discarded, never echoed — it can carry a secret and this text goes straight
+is classified and discarded, never echoed -- it can carry a secret and this text goes straight
 to a model.
 
 Consequential actions only. `Edit`/`Write`/`MultiEdit`/`NotebookEdit` map to `edit`; a `Bash`
@@ -177,17 +212,40 @@ the other, ever. If `rollcall` happens to be on `PATH`, `sincelast` shells out t
 | Available | What you get |
 |---|---|
 | Hooks + git | Reads and writes both tracked; the sharpest answer |
-| Git only | "These files changed under you" — no read attribution |
+| Git only | "These files changed under you" -- no read attribution |
 | Hooks, no git | Observations recorded; no change detection |
 | Neither | `doctor` says so loudly rather than reporting coherent |
 
 Every command degrades rather than failing. A broken store, an absent `git` or a layer that
 raises becomes a `degraded` reason on the answer, not a traceback.
 
+## The event payload contract
+
+Every event's `payload` is the corresponding model type's own `to_json()`:
+
+| Kind | Payload |
+|---|---|
+| `observe`, `refresh` | `Observation.to_json()` |
+| `change` | `Change.to_json()` |
+| `write_intent` | `WriteIntent.to_json()` |
+| `decision` | `Decision.to_json()` |
+| `lease_acquire`, `lease_release` | `Lease.to_json()` |
+| `session_start`, `session_end`, `task`, `note` | An `agent` identity plus free fields |
+
+That is what the store decodes: `decode_observation` reads `payload["agent"]`,
+`payload["resource"]["path"]` and `payload["revision"]["value"]`. A payload in any other
+shape is written, stored, and then silently never read back -- so `sincelast decisions add`
+and `sincelast lease acquire` serialise the real model objects rather than a hand-rolled
+dict. `schemas/event.schema.json` is the vendored spec, and `$defs.payload_for_kind` maps
+each kind to its `$def`.
+
+A row that does not decode is skipped rather than raised on: it stays in the log to be
+inspected, it simply is not a dependency.
+
 ## Where the data lives
 
 `$SINCELAST_HOME`, else `$XDG_STATE_HOME/sincelast` (or `%LOCALAPPDATA%\sincelast` on
 Windows), else `~/.local/state/sincelast`. It holds repository paths, branch names, resource
-paths and — unless `capture_task_text` is off — your prompt text. Never file contents, only
+paths and -- unless `capture_task_text` is off -- your prompt text. Never file contents, only
 hashes. `sincelast reset` deletes it; it refuses to delete your home directory or a
 filesystem root, and requires `--yes` when stdin is not a terminal.

@@ -101,6 +101,41 @@ payload arrives twice as a matter of course.
 > `tool_use_id`. A producer that uses it bare for both will find the second collapsed into
 > the first and silently lost. Namespace it by kind.
 
+**Kind is the floor, not the whole rule.** Any two events that can both legitimately exist
+for one tool call need distinct keys, and kind is only the most obvious axis. The one found
+in practice is *completeness*: a read captured without a revision and the same read captured
+with one are two events describing one `tool_use_id`, so they key as `observe:toolu_x:norev`
+and `observe:toolu_x`.
+
+**The symptom is never "a duplicate".** This rule has been broken three times during the
+build, on three different axes, and not once did the failure look like a collision:
+
+| Colliding on | What it looked like |
+|---|---|
+| intent vs change (one `Edit`) | the second event was simply never there |
+| complete vs incomplete observation | `append` returned **success carrying the wrong version** |
+| one fencing token across eight holders | the log agreed with the wrong answer, having stored one acquisition out of eight |
+
+A repo-relative path is a fourth axis: it is unique within one tree and not across a
+repository's worktrees, so a key built from a path alone collides between them. `Resource.key`
+includes `repo_root` for that reason and so must anything else naming a resource.
+
+The practical test is not "is this key unique" -- it will look unique in every fixture that
+does not happen to express the collision. It is: **what else can exist for this same
+`tool_use_id`, and could it arrive first?**
+
+That case is sharper than a plain loss, because **a duplicate key returns the first row
+stored, not the last.** The incomplete capture arrives first, so under a shared key the
+complete one is swallowed *and* `append` hands the caller a success carrying the incomplete
+event. Ordering makes the wrong one win. Before reusing a key, ask whether the other event
+could ever arrive first.
+
+Within a *single* batch the same rule applies by **position**, not by `at`: inserts run in
+batch order, so the collision is decided before the timestamps are ever compared. Every
+caller still gets an answer -- `append` returns one event per input -- but two of them are
+the same stored row. That is harmless when the duplicate describes the same read twice (a
+search listing one file twice) and silently lossy when it does not.
+
 **The kind goes in front:** `observe:toolu_x`, `write_intent:toolu_x`, `change:toolu_x`.
 This layer never parses the key -- it is stored, compared for uniqueness and handed back
 verbatim -- so the position carries no meaning to the store. The convention exists so that a
@@ -121,7 +156,7 @@ An event's payload is the `to_json()` of the model entity it carries.
 
 | Event kind | Payload |
 |---|---|
-| `observe`, `refresh` | `Observation.to_json()` |
+| `observe`, `refresh` | `Observation.to_json()`, or the same with `revision: null` for a read that could not be revisioned |
 | `write_intent` | `WriteIntent.to_json()` |
 | `decision` | `Decision.to_json()` |
 | `lease_acquire`, `lease_release` | `Lease.to_json()` |
@@ -153,6 +188,20 @@ The agent's live read dependencies. `since_s` is the dependency TTL -- pass
 `config.dependency_ttl_s`. An observation from four hours ago is history, not something the
 agent is still reasoning from.
 
+**`repo_root` here means the tree the *resource* is in, not the one the event names.** They
+are usually the same and a worktree is where they part company: a worktree shares every
+repo-relative path with the repository it was cut from, so `src/auth.ts` names two different
+files. The store keeps them apart with a `resource_root` column denormalised from
+`payload["resource"]["repo_root"]`, and both compaction rules group on it too. Grouping on
+the event's root instead did two things, and the second is worse than the first: a read in
+one tree answered a question about the other, and compaction treated the two as one read and
+destroyed the older -- so an unrelated read in a worktree could delete a live dependency in
+the primary tree.
+
+A resource key alone is not unique across a repository's worktrees. `Resource.key` includes
+`repo_root` for that reason, and so must anything else that identifies a resource --
+including a producer's idempotency keys.
+
 **Repeat reads of the same resource at the same revision collapse to the most recent.** This
 is the main control on volume: reads outnumber every other event by orders of magnitude and
 an agent re-reads one unchanged file many times in a turn.
@@ -177,12 +226,58 @@ closed, and without a liveness check the claim blocks a live agent for the rest 
 Provably is the operative word -- an intent whose liveness cannot be determined is kept, and
 the TTL remains its bound.
 
+### `next_token(scope)`
+
+Allocates a fencing token: strictly increasing within `scope`, never reused. **Here for the
+same reason `seq` is** -- several processes contend and only the store can order them.
+
+A caller that reads the highest existing token and writes `max + 1` has a read-modify-write
+race, and the consequence is not a weaker lease but a lease with no protection at all. A
+fencing token exists so that a holder resuming after expiry can be rejected by comparing
+tokens; duplicate one and the comparison proves nothing. That is worse than an absent
+feature, because the field is there and looks like it works.
+
+Measured, with eight processes held at the window between the read and the write: **all eight
+were told they held the lease with token 1**, and seven of the eight acquisitions never
+reached the log at all, because the token is part of the idempotency key and a shared token
+means a shared key.
+
+The counter lives in its own `counters` table rather than being derived from the log. A
+derived counter would be reset by `compact()` and start reissuing tokens it had already
+handed out -- the same defect as duplicating one, arriving later.
+
+### `decisions(*, repo_root, active_only=True)` and `leases(*, repo_root, held_only=True)`
+
+The two ledgers, decoded here so there is exactly one decoder for each payload. A second one
+in a caller would drift, and a ledger that disagrees with itself about which constraints are
+in force is worse than one nobody consults.
+
+`decisions` takes the latest event per decision id. A decision naming its successor is not
+active even if its own status still says so.
+
+`leases` takes the latest acquire or release per resource. Note what it deliberately does
+*not* consult: **holder liveness**. A lease is a time-bounded claim whose fencing token makes
+a late holder rejectable, so expiry is sufficient. A write intent is the opposite -- it has
+no token, so a dead claimant must have its hold released early. Same-looking APIs, different
+mechanisms, for a reason.
+
 ### `compact(*, keep_s)`
 
-Two rules, in order: superseded reads go whatever their age (the repeat-read collapse made
-permanent), then everything older than `keep_s` goes, of every kind. Returns the number of
-rows removed. Safe to run while hooks are appending -- one `BEGIN IMMEDIATE` transaction, so
-concurrent writers wait rather than fail, and readers on WAL keep their snapshot.
+Three rules, in order:
+
+1. **Superseded reads** go whatever their age -- the repeat-read collapse made permanent.
+2. **Reads that arrived with no revision** go on the same basis, grouped by resource alone,
+   keeping the most recent. One of these can never be a dependency, so its only value is as
+   evidence that reads are arriving unenriched; one per resource carries that, and the rest
+   are pure volume. This matters because when enrichment is misconfigured *every* read is
+   one of these, at full read volume, and rule 1 cannot touch them -- it groups on a
+   revision they do not have. A revisioned read deliberately does **not** supersede the
+   marker: enrichment can fail intermittently and erasing it would hide that.
+3. **Everything older than `keep_s`**, of every kind.
+
+Returns the number of rows removed. Safe to run while hooks are appending -- one
+`BEGIN IMMEDIATE` transaction, so concurrent writers wait rather than fail, and readers on
+WAL keep their snapshot.
 
 ### `project_state(events, *, now, ...)`
 
