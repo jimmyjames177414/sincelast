@@ -18,14 +18,15 @@ sincelast --demo diff
 | `doctor` | Are the hooks actually firing? |
 | `install` | What to add to your settings. Prints; never writes |
 | `decisions [list \| add TEXT --scope GLOB]` | The decision ledger |
-| `lease [list \| acquire NAME [--ttl S] \| release NAME]` | Time-bounded exclusive claims |
+| `lease [list \| acquire NAME [--ttl S] [--agent KEY] \| release NAME]` | Time-bounded exclusive claims |
 | `events [--since SEQ]` | The append-only log |
 | `export --format rollcall` | `rollcall`'s own `ActivityEvent` shape |
 | `reset` | Delete the local store, after confirming |
 | `hook` | Internal. Reads a hook payload on stdin |
 
 Global flags work before *or* after the subcommand: `--json`, `--demo`, `--no-color`,
-`-C/--repo PATH`. `check` and `diff` also take `--agent KEY` and `--limit N`.
+`-C/--repo PATH`. `check` and `diff` also take `--agent KEY` and `--limit N`; `check`
+additionally takes `--task TEXT`.
 
 ## Exit codes
 
@@ -87,6 +88,49 @@ Three properties are guaranteed:
 `diff` reports what moved under you. `check` also reports conflicts -- write collisions,
 decision conflicts, lease contention -- because those are a property of the action you are
 about to take rather than of what changed.
+
+## Findings are scoped to the agent being checked
+
+A collision exists between *two* agents. `check` reports only collisions the checked agent is
+a party to, scoped by resource: a conflict is returned only where that agent holds a live
+write intent, which makes it a participant by construction. Telling agent A about agent B and
+C colliding on a file A is not touching is the same class of error as an agent invalidating
+itself -- and because the same list feeds `additionalContext`, it spends A's own context
+window on it.
+
+The relevance engine deliberately does not filter by identity; selecting what belongs to the
+agent is the caller's job, and the caller is this CLI.
+
+## The decision ledger needs a proposal
+
+A decision conflict is detected between a **proposal** and the ledger. Nothing else in the
+pipeline carries one: hooks report tool calls and git reports content, and neither is a
+statement of intent. So:
+
+- **Hook path** -- the agent's most recent `TASK` event, recorded by the `UserPromptSubmit`
+  hook, is the proposal. Scope comes from the agent's live write intents plus the file the
+  current tool call is about to touch.
+- **CLI** -- `sincelast check --task "what you are about to do"`. Without it, `check` falls
+  back to the recorded prompt.
+
+When there are active decisions and no proposal, or a proposal and no live write intent to
+scope it against, `check` says so as a `degraded` reason rather than skipping quietly. A
+ledger that is silently never consulted is indistinguishable from one that found nothing.
+
+The rule itself is deliberately narrow -- prohibitions only, matched as a contiguous token run
+inside a covered scope. See `sincelast/relevance/decisions.py` for every case it fires and
+every case it stays silent.
+
+## Leases and contention
+
+`lease acquire` refuses a name already held by another agent, prints who holds it and until
+when, and exits `2`. Reporting success would hand two agents the same exclusive claim, and the
+fencing token could never adjudicate between them. Re-acquiring your own lease renews it and
+advances the token, so a holder that resumes after expiry can be fenced off. `release` refuses
+a lease you do not hold.
+
+`--agent KEY` claims on behalf of a named agent rather than the terminal, which is how a
+second contender is driven from the command line.
 
 ## The base commit, and why a checkout is visible
 

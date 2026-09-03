@@ -269,7 +269,8 @@ def render_injection(
         head = f"sincelast: {stale} of your reads may be stale before this {check.action.value}."
     else:
         n = len(check.conflicts)
-        head = f"sincelast: {n} conflict{'' if n == 1 else 's'} apply to this {check.action.value}."
+        noun, verb = ("conflict", "applies") if n == 1 else ("conflicts", "apply")
+        head = f"sincelast: {n} {noun} {verb} to this {check.action.value}."
     lines = [head]
     for inv in check.invalidations[:limit]:
         reason = " ".join(inv.reason.split())

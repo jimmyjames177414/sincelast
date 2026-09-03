@@ -152,7 +152,7 @@ proves a real scan leaves `.git/index` byte-identical — with its own control a
 
 ## Testing results
 
-**816 tests passing**, `ruff` clean, `mypy --strict` clean across 34 source files. 8,629 lines
+**839 tests passing**, `ruff` clean, `mypy --strict` clean across 34 source files. 8,629 lines
 of source, 8,914 of tests, 2,341 of documentation.
 
 Real git repositories in `tmp_path` throughout — a change detector cannot be tested against
@@ -173,6 +173,8 @@ All acceptance scenarios run against real git repositories with real hook payloa
 | Subagent vs parent | **pass** — distinct despite shared `session_id` |
 | `PreToolUse` injection | **pass** — well-formed, `permissionDecision: allow`, no wrapper |
 | `doctor` | **pass** — reports FIRING / partial / NOT FIRING / NOT INSTALLED, exit 2 when unproven |
+| S4 decision conflict | **pass** — fires from the prompt with no flag, names scope and contradiction |
+| S5 lease contention | **pass** — reports holder, fencing token and expiry, exit 2 |
 
 ## Known limitations
 
@@ -182,6 +184,15 @@ All acceptance scenarios run against real git repositories with real hook payloa
 - **Hooks do not run in an untrusted directory**, and `claude -p` skips the trust dialog, so
   installation cannot be silent. `doctor` exists for this.
 - **It cannot guarantee coherence** and does not claim to.
+- **`compute_check` reads the full event log for the repository on the hook critical path**,
+  to reach the decision ledger and the last prompt. It is bounded by the watchdog, but it is
+  real work in the hot path and wants an index or a bounded window before this sees volume.
+  Recorded rather than fixed, because the right shape depends on measured volume.
+- **Lease liveness is log-based, not process-based.** Passing `is_alive` to the state
+  projection would be wrong today: a lease taken through the CLI carries the pid of a process
+  that has already exited, so every lease would vanish the instant it was created. The hook
+  path has a real pid and could do better, which is where the exclusive-resource scenario
+  actually lives.
 
 ## Recommended v0.2
 
