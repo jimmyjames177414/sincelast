@@ -20,6 +20,7 @@ import pytest
 from conftest import (
     CLAUDE_EDIT_PAYLOAD,
     CLAUDE_READ_PAYLOAD,
+    T0,
     make_check,
     make_conflict,
     make_invalidation,
@@ -428,39 +429,39 @@ def test_only_configured_actions_are_checked(
 # ------------------------------------------------------------------ capture
 
 
-def test_enrichment_runs_before_translation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``translate_hook`` is pure and cannot stat a file, so it cannot supply the revision an
-    observation needs -- and the store rejects an observation without one. Skipping the
-    enrichment step records nothing at all, silently."""
+def test_capture_is_the_single_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``providers.capture`` is enrich-then-translate as one call.
+
+    Doing it in two here meant the entry point could skip enrichment, and ``translate_hook``
+    -- pure, and so unable to read a file -- then recorded observations with no revision,
+    which the store refuses. Reads are the product, so that emptied the whole tool while
+    every hook fired correctly. One call leaves no ordering to get wrong.
+    """
     import sincelast.providers as providers
 
     seen: list[dict[str, Any]] = []
-
-    monkeypatch.setattr(
-        providers,
-        "enrich_payload",
-        lambda payload: {**payload, "timestamp": "enriched"},
-        raising=False,
-    )
-    monkeypatch.setattr(
-        providers, "translate_hook", lambda config, payload: seen.append(payload) or []
-    )
+    monkeypatch.setattr(providers, "capture", lambda config, payload: seen.append(payload) or [])
     _run(CLAUDE_READ_PAYLOAD, io.StringIO())
-    assert seen and seen[0].get("timestamp") == "enriched"
-
-
-def test_capture_survives_a_provider_with_no_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """It is not in ``providers.__all__``; losing capture is bad, raising is worse."""
-    import sincelast.providers as providers
-
-    seen: list[dict[str, Any]] = []
-    monkeypatch.delattr(providers, "enrich_payload", raising=False)
-    monkeypatch.delattr(providers, "claude", raising=False)
-    monkeypatch.setattr(
-        providers, "translate_hook", lambda config, payload: seen.append(payload) or []
-    )
-    assert _run(CLAUDE_READ_PAYLOAD, io.StringIO()) == 0
     assert seen == [CLAUDE_READ_PAYLOAD]
+
+
+def test_the_entry_point_never_calls_translate_hook_directly() -> None:
+    """The ordering must stay unexpressible, not merely currently correct."""
+    from sincelast.cli import hook
+
+    source = Path(hook.__file__).read_text(encoding="utf-8")
+    assert "translate_hook" not in source
+    assert "enrich_payload" not in source
+    assert "providers.capture(" in source
+
+
+def test_capture_is_a_plain_import_not_a_getattr_shim() -> None:
+    """It is in ``providers.__all__`` now, so the defensive lookup is gone."""
+    import sincelast.providers as providers
+    from sincelast.cli import hook
+
+    assert "capture" in providers.__all__
+    assert "getattr(providers" not in Path(hook.__file__).read_text(encoding="utf-8")
 
 
 def test_evidence_is_recorded_even_when_nothing_translates(
@@ -590,6 +591,138 @@ def test_only_the_newest_read_of_a_resource_is_used() -> None:
         assert len(collapsed) == 2
         by_path = {o.resource.path: o for o in collapsed}
         assert by_path["src/auth.ts"].revision == make_revision("v2")
+
+
+def test_a_collision_between_two_other_agents_is_not_reported() -> None:
+    """``build_check`` says plainly that the caller selects which findings belong to the
+    agent. Skipping that told one agent about two *others* colliding on a file it was not
+    touching -- and the same list feeds additionalContext, so it spent that agent's own
+    context window on it."""
+    from conftest import make_agent, make_resource, make_write_intent
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    me = make_agent("sess-D")
+    b, c = make_agent("sess-B"), make_agent("sess-C")
+    intents = [
+        make_write_intent(me, make_resource("src/auth.ts")),
+        make_write_intent(b, make_resource("src/cache.ts")),
+        make_write_intent(c, make_resource("src/cache.ts")),
+    ]
+
+    unfiltered = relevance.detect_collisions(intents, T0)
+    assert unfiltered, "the engine does see the foreign collision"
+
+    mine = hook.collisions_for_agent(relevance, me.key, intents, T0)
+    assert mine == [], "and it must not reach an agent that is not a party to it"
+
+
+def test_a_collision_i_am_party_to_is_still_reported() -> None:
+    """Filtering must not become suppression."""
+    from conftest import make_agent, make_resource, make_write_intent
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    me, peer = make_agent("sess-D"), make_agent("sess-B")
+    intents = [
+        make_write_intent(me, make_resource("src/auth.ts")),
+        make_write_intent(peer, make_resource("src/auth.ts")),
+    ]
+    (found,) = hook.collisions_for_agent(relevance, me.key, intents, T0)
+    assert "src/auth.ts" in found.subjects
+
+
+def test_an_agent_with_no_intents_hears_about_no_collisions() -> None:
+    from conftest import make_agent, make_resource, make_write_intent
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    intents = [
+        make_write_intent(make_agent("sess-B"), make_resource("src/cache.ts")),
+        make_write_intent(make_agent("sess-C"), make_resource("src/cache.ts")),
+    ]
+    assert hook.collisions_for_agent(relevance, "claude:sess-D:-", intents, T0) == []
+
+
+# ------------------------------------------------------------------ the decision ledger
+
+
+def test_a_proposal_that_contradicts_a_decision_is_caught() -> None:
+    """The ledger recorded faithfully and nothing consulted it: a decision conflict needs a
+    *proposal*, and hooks report tool calls while git reports content. Neither is one."""
+    from conftest import make_decision
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    decision = make_decision("Do not cache refresh tokens.", scope=("src/**",))
+    found = hook.decision_conflicts(
+        relevance,
+        [decision],
+        "Please cache refresh tokens in the auth layer",
+        ["src/auth.ts"],
+    )
+    assert found, "scenario 4 cannot be exercised at all without this"
+    assert decision.id in found[0].subjects
+
+
+def test_a_proposal_outside_the_scope_is_not_caught() -> None:
+    from conftest import make_decision
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    decision = make_decision("Do not cache refresh tokens.", scope=("src/auth/**",))
+    assert (
+        hook.decision_conflicts(relevance, [decision], "cache refresh tokens", ["docs/README.md"])
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("decisions", "text", "resources"),
+    [([], "cache refresh tokens", ["src/auth.ts"]), (["d"], "", ["src/auth.ts"]), (["d"], "x", [])],
+)
+def test_a_decision_check_with_nothing_to_compare_says_nothing(
+    decisions: list[Any], text: str, resources: list[str]
+) -> None:
+    from sincelast import relevance
+    from sincelast.cli import hook
+
+    assert hook.decision_conflicts(relevance, decisions, text, resources) == []
+
+
+def test_the_proposal_is_the_agents_most_recent_prompt() -> None:
+    from conftest import make_event
+    from sincelast.cli import hook
+    from sincelast.events import EventKind
+
+    events = [
+        make_event(EventKind.TASK, payload={"text": "first"}, idempotency_key="a"),
+        make_event(EventKind.OBSERVE, payload={"resource": "x"}, idempotency_key="b"),
+        make_event(EventKind.TASK, payload={"text": "most recent"}, idempotency_key="c"),
+        make_event(
+            EventKind.TASK,
+            agent_key="codex:other:-",
+            payload={"text": "somebody else"},
+            idempotency_key="d",
+        ),
+    ]
+    assert hook.last_task_text(events, "claude:sess-claude-1:-") == "most recent"
+    assert hook.last_task_text(events, "claude:nobody:-") == ""
+    assert hook.last_task_text([], "claude:sess-claude-1:-") == ""
+
+
+@requires_git
+def test_the_target_of_this_tool_call_counts_as_a_touched_resource(git_repo: Path) -> None:
+    """The file about to be edited is in scope for the ledger even before an intent lands."""
+    from sincelast import gitscan
+    from sincelast.cli import hook
+
+    payload = {"tool_input": {"file_path": str(git_repo / "src" / "auth.ts")}}
+    assert hook.target_resource(gitscan, str(git_repo), payload) == "src/auth.ts"
+    assert hook.target_resource(gitscan, str(git_repo), {"tool_input": {}}) is None
+    assert hook.target_resource(gitscan, str(git_repo), {"tool_input": "no"}) is None
+    outside = {"tool_input": {"file_path": "/etc/hosts"}}
+    assert hook.target_resource(gitscan, str(git_repo), outside) is None
 
 
 def test_one_change_yields_its_strongest_explanation_only() -> None:

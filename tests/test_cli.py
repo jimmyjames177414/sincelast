@@ -391,6 +391,20 @@ def _observe_event(agent: Any, path: str, *, key: str) -> Any:
     )
 
 
+def _intent_event(agent: Any, path: str, *, key: str) -> Any:
+    from conftest import REPO, make_resource, make_write_intent
+
+    intent = make_write_intent(agent, make_resource(path))
+    return Event(
+        kind=EventKind.WRITE_INTENT,
+        at=intent.at,
+        agent_key=agent.key,
+        repo_root=REPO,
+        payload=intent.to_json(),
+        idempotency_key=key,
+    )
+
+
 def test_an_agent_that_read_something_is_preferred_over_one_that_merely_acted() -> None:
     """A peer with no reads has no dependencies, so answering for it yields a confident
     COHERENT that means only 'this agent never looked at anything'."""
@@ -477,11 +491,47 @@ def test_a_recorded_lease_reads_back_through_the_store() -> None:
     assert lease.ttl_s == 60.0
 
 
-def test_a_second_acquire_takes_the_next_fencing_token() -> None:
+def test_a_second_acquire_by_the_same_holder_takes_the_next_token() -> None:
+    """Re-acquiring your own lease renews it; the token still advances so a holder that
+    resumed after expiry can be fenced off."""
     assert run("lease", "acquire", "db-migration")[0] == 0
     assert run("lease", "acquire", "db-migration")[0] == 0
     _, out, _ = run("--json", "lease", "list")
     assert json.loads(out)[0]["token"] == 2
+
+
+def test_a_second_agent_contending_for_a_held_lease_is_told_so() -> None:
+    """Reporting success here would hand two agents the same exclusive claim, and the
+    fencing token could never adjudicate between them."""
+    assert run("lease", "acquire", "db-migration", "--agent", "claude:sess-A:-")[0] == 0
+    code, out, _ = run("lease", "acquire", "db-migration", "--agent", "claude:sess-B:-")
+    assert code == main_module.EXIT_ATTENTION
+    assert "CONTENDED" in out
+    assert "claude/sess-A" in out
+
+    _, listed, _ = run("--json", "lease", "list")
+    rows = json.loads(listed)
+    assert len(rows) == 1, "the contender must not have taken the lease as well"
+    assert rows[0]["token"] == 1
+
+
+def test_the_holder_may_reacquire_its_own_lease() -> None:
+    assert run("lease", "acquire", "db-migration", "--agent", "claude:sess-A:-")[0] == 0
+    assert run("lease", "acquire", "db-migration", "--agent", "claude:sess-A:-")[0] == 0
+
+
+def test_you_cannot_release_someone_elses_lease() -> None:
+    assert run("lease", "acquire", "db-migration", "--agent", "claude:sess-A:-")[0] == 0
+    code, _, err = run("lease", "release", "db-migration", "--agent", "claude:sess-B:-")
+    assert code == main_module.EXIT_USAGE
+    assert "held by claude/sess-A" in err
+    assert len(json.loads(run("--json", "lease", "list")[1])) == 1
+
+
+def test_a_free_lease_is_acquired_without_complaint() -> None:
+    assert run("lease", "acquire", "db-migration", "--agent", "claude:sess-A:-")[0] == 0
+    assert run("lease", "acquire", "deploy:prod", "--agent", "claude:sess-B:-")[0] == 0
+    assert len(json.loads(run("--json", "lease", "list")[1])) == 2
 
 
 def test_releasing_a_lease_removes_it_from_the_list() -> None:
@@ -492,6 +542,43 @@ def test_releasing_a_lease_removes_it_from_the_list() -> None:
 
 
 # ------------------------------------------------------------------ output shape
+
+
+def test_a_task_can_be_checked_against_the_decision_ledger() -> None:
+    """`check --task` is the CLI route to scenario 4. Without it the ledger is write-only."""
+    from conftest import REPO, make_agent
+
+    _log(
+        _observe_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1"),
+        _intent_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="i1"),
+    )
+    assert (
+        run("decisions", "add", "Do not cache refresh tokens.", "--scope", "src/**", "-C", REPO)[0]
+        == 0
+    )
+    code, out, _ = run(
+        "check",
+        "--repo",
+        REPO,
+        "--agent",
+        "claude:sess-D:-",
+        "--task",
+        "Please cache refresh tokens in the auth layer",
+    )
+    assert code == main_module.EXIT_ATTENTION
+    assert "decision_conflict" in out
+
+
+def test_an_unchecked_ledger_is_reported_rather_than_ignored() -> None:
+    """Silently not checking active decisions is the same shape as reporting COHERENT
+    without looking."""
+    from conftest import REPO, make_agent
+
+    _log(_observe_event(make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1"))
+    assert run("decisions", "add", "No caching.", "--scope", "src/**", "-C", REPO)[0] == 0
+    _, out, _ = run("check", "--repo", REPO, "--agent", "claude:sess-D:-")
+    assert "1 active decision(s) were not checked" in out
+    assert "--task" in out
 
 
 def test_export_emits_a_json_array_of_activity_events() -> None:
