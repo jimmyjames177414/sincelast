@@ -262,10 +262,14 @@ def render_injection(
             blind.append("  " + " ".join(reason.split())[:110])
         return "\n".join(blind)[:max_chars]
 
-    head = (
-        f"sincelast: {len(check.invalidations)} of your reads may be stale "
-        f"before this {check.action.value}."
-    )
+    # The headline names what was actually found. "0 of your reads may be stale" above a
+    # decision conflict describes the one thing that is fine and buries the thing that is not.
+    stale = len(check.invalidations)
+    if stale:
+        head = f"sincelast: {stale} of your reads may be stale before this {check.action.value}."
+    else:
+        n = len(check.conflicts)
+        head = f"sincelast: {n} conflict{'' if n == 1 else 's'} apply to this {check.action.value}."
     lines = [head]
     for inv in check.invalidations[:limit]:
         reason = " ".join(inv.reason.split())
@@ -281,9 +285,10 @@ def render_injection(
         tail = f" (+{hidden} more)" if hidden else ""
         lines.append(f"  CONFLICT {worst.kind.value}: {worst.summary}{tail}")
     plural = "" if check.suppressed == 1 else "s"
-    lines.append(
-        f"  {check.suppressed} peer event{plural} suppressed. Re-read the files above first."
-    )
+    # Only tell the agent to re-read files when files were named. The instruction is the
+    # whole point of the injection, so pointing at nothing wastes the one line that matters.
+    advice = " Re-read the files above first." if stale else ""
+    lines.append(f"  {check.suppressed} peer event{plural} suppressed.{advice}")
     if check.degraded:
         first = " ".join(check.degraded[0].split())
         lines.append("  partial view: " + first[:80].rstrip())

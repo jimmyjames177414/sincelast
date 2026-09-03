@@ -255,6 +255,35 @@ def test_an_unattributed_change_never_renders_as_none() -> None:
         assert "None" not in out
 
 
+def test_a_conflict_only_injection_leads_with_the_conflict() -> None:
+    """ "0 of your reads may be stale" above a decision conflict describes the one thing that
+    is fine and buries the thing that is not."""
+    from conftest import make_conflict
+
+    text = render.render_injection(make_check(conflicts=[make_conflict()]))
+    assert text.startswith("sincelast: 1 conflict applies to this edit.")
+    assert "of your reads may be stale" not in text
+    assert "Re-read the files above" not in text, "no files were named"
+    assert "write_collision" in text
+
+
+def test_two_conflicts_read_as_plural() -> None:
+    from conftest import make_conflict
+
+    text = render.render_injection(make_check(conflicts=[make_conflict(), make_conflict()]))
+    assert text.startswith("sincelast: 2 conflicts apply to this edit.")
+
+
+def test_stale_reads_still_lead_with_the_reads() -> None:
+    from conftest import make_conflict
+
+    text = render.render_injection(
+        make_check(invalidations=[make_invalidation()], conflicts=[make_conflict()])
+    )
+    assert text.startswith("sincelast: 1 of your reads may be stale")
+    assert "Re-read the files above first." in text
+
+
 def test_a_blind_injection_says_only_that_it_could_not_look() -> None:
     """No findings and a degraded reason is not an all-clear. "0 of your reads may be stale"
     and a suppressed count of zero both imply a filter that ran."""
