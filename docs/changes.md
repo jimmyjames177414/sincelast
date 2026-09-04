@@ -1,13 +1,13 @@
 # Change detection
 
-`sincelast.gitscan` — layer 3. What moved under an agent while it was reasoning.
+`sincelast.gitscan`, layer 3. What moved under an agent while it was reasoning.
 
 ## Why this layer needs no cooperation
 
 Detecting a peer's *writes* needs no hooks. The working tree, the index and the commit
 graph are a complete record of what changed, by content, and nothing is asked of the peer.
-That is what makes a **write-only peer** — Codex, a shell command, a human in an editor,
-anything with no hook surface at all — still visible as a writer.
+That is what makes a **write-only peer** (Codex, a shell command, a human in an editor,
+anything with no hook surface at all) still visible as a writer.
 
 The read side is the opposite: nothing in git records that an agent *read* `src/auth.ts`
 and reasoned about it, which is why read capture needs a provider hook and this layer does
@@ -31,14 +31,14 @@ had changed.
 
 Canonicalisation is `identity.path_key` everywhere and is never re-derived here. Two agents
 that disagree about the canonical form of one path produce two disjoint halves of one join,
-and the failure is silent — each half looks internally consistent.
+and the failure is silent: each half looks internally consistent.
 
 ### A revision is content, never a commit sha
 
 The stale-context problem lives almost entirely in the working tree. A commit sha describes
 a state no agent is currently reading, and two agents on the same commit can be looking at
-different bytes. File revisions are `identity.content_revision(bytes)` — the same function
-the read side uses, so the two sides compare equal — computed in process rather than through
+different bytes. File revisions are `identity.content_revision(bytes)`, the same function
+the read side uses, so the two sides compare equal, computed in process rather than through
 `git hash-object`, which is slower and one flag (`-w`) away from writing to the object
 store.
 
@@ -55,7 +55,7 @@ base = current_revision(config, repo_resource(root))  # Revision(kind="commit")
 known = {".": base, "src/auth.ts": observed_revision}
 ```
 
-A change on `Resource(root, ".")` is the **base-moved** signal — `git checkout` in a shared
+A change on `Resource(root, ".")` is the **base-moved** signal: `git checkout` in a shared
 tree, which swaps the working tree out from under every other session at once and which no
 per-file comparison can explain. Supplying `known["."]` is what enables it; omit it and a
 checkout goes unreported.
@@ -77,7 +77,7 @@ invocations, regardless of repository size.
 
 **Modifications to files the agent never observed are not reported.** They are not
 answerable: "changed since you looked" needs a revision you looked at, and for an unobserved
-file the only baseline available is HEAD — a different question wearing the same words.
+file the only baseline available is HEAD, a different question wearing the same words.
 Reporting them would inflate every scan with churn the agent has no dependency on, and
 volume is how a warning becomes invisible.
 
@@ -90,8 +90,8 @@ predate it. At most `_MAX_CREATED` (500) are returned.
 
 `Change.by` is always `None`. This layer sees content, not authorship: the commit author of
 an uncommitted edit is whoever ran `git config` last, and putting a peer's name on a change
-they did not make is worse than saying nothing. The join that *can* attribute a change —
-matching it against write intents and edit events from the hook side — happens above, with
+they did not make is worse than saying nothing. The join that *can* attribute a change,
+matching it against write intents and edit events from the hook side, happens above, with
 evidence. An unattributed change still invalidates.
 
 ### Failure is surfaced, never rendered as "nothing changed"
@@ -109,13 +109,13 @@ repository is unreadable" by a second probe.
 Every invocation carries `--no-optional-locks`, and `GIT_OPTIONAL_LOCKS=0` is set in the
 environment as well for a git old enough to lack the flag. This is load-bearing rather than
 polite: `git status` opportunistically rewrites `.git/index` to cache stat information, and
-this is what stops it. `tests/test_readonly_guarantee.py` measures it — with both guards
+this is what stops it. `tests/test_readonly_guarantee.py` measures it, with both guards
 removed, a real scan moves the index mtime; with them in place, every file under `.git` is
 byte-for-byte identical and `git status --porcelain` is unchanged. The test carries its own
 control, so it cannot pass by having provoked nothing.
 
-`gitcmd.run_git` is the only place a process starts, and it checks a **runtime allowlist** —
-`{"rev-parse", "status"}`, exactly what this layer uses — before one does. An allowlist
+`gitcmd.run_git` is the only place a process starts, and it checks a **runtime allowlist**,
+`{"rev-parse", "status"}`, exactly what this layer uses, before one does. An allowlist
 rather than a denylist because a denylist has to enumerate every way git can write and is
 wrong the first time git grows a subcommand; at runtime rather than by source scan because
 a subcommand assembled at runtime is invisible to a scan.
@@ -133,7 +133,7 @@ layer does not own.
 
 **Staleness window.** The key cannot see a rewrite that changes neither size nor mtime. On a
 filesystem with nanosecond mtime that needs a same-size write inside the same nanosecond; on
-one with one- or two-second granularity — FAT, exFAT, some network mounts — it needs only a
+one with one- or two-second granularity (FAT, exFAT, some network mounts) it needs only a
 same-size write inside the same tick, which a peer agent editing a file can easily produce.
 So a file modified within **one second** is re-hashed regardless of the cache. That bounds
 the exposure to a same-size rewrite that also restores the previous mtime, which is not
@@ -147,7 +147,7 @@ is worth a hash. Both directions are pinned by tests.
   common dir, so files in a worktree created *inside* the repository resolve normally
   (`.worktrees/feature/src/auth.ts`) and correctly distinguish the two trees, while a
   worktree created as a sibling resolves outside the root and `resource_for` returns `None`
-  for its files. Grouping — which is what the root is for — is correct in both cases.
+  for its files. Grouping, which is what the root is for, is correct in both cases.
 - **A corrupt `.git/HEAD` reads as "no commits"** rather than as unreadable. The probe that
   distinguishes the two asks whether the git dir resolves, which it still does.
 - **A bare repository has no working tree to scan.** `repo_root_for` returns a usable

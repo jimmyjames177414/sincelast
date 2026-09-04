@@ -11,7 +11,7 @@ state through its API. `sincelast` watches the **read** path instead, through th
 own hooks, and treats the developer's real git working tree as the shared state. That is
 possible because of one asymmetry:
 
-> **Detecting a peer's writes needs no hooks — git already records them.
+> **Detecting a peer's writes needs no hooks. Git already records them.
 > Detecting your own reads does.**
 
 ## MVP scope (v0.1)
@@ -27,7 +27,7 @@ consequential actions; a decision ledger; a minimal lease; a CLI; `doctor`; and 
 
 **Out, deliberately:** symbol-level tracking (v0.2), dependency-graph invalidation (v0.3),
 agent-to-agent chat, multi-machine, any artifact store or CAS API, predictive collision
-beyond declared intent, and a web UI — `rollcall` already has one.
+beyond declared intent, and a web UI, since `rollcall` already has one.
 
 ## Non-goals
 
@@ -54,7 +54,7 @@ beyond declared intent, and a web UI — `rollcall` already has one.
 ## Language and runtime
 
 **Python 3.10+, zero required dependencies.** `psutil` is an optional extra used only for
-liveness. The store is **stdlib `sqlite3`** — it is in the standard library, it is
+liveness. The store is **stdlib `sqlite3`**: it is in the standard library, it is
 crash-safe with WAL, and it handles the concurrent writers that hooks inevitably produce.
 No daemon process in v0.1: hooks write to SQLite directly and the CLI reads it. A daemon is
 one more thing to crash, and the thesis says a coherence tool that is silently not running
@@ -65,7 +65,7 @@ is worse than none.
 `Event(kind, at, agent_key, repo_root, payload, idempotency_key, seq)`.
 
 `seq` is assigned by the store, never by the caller, because several hook processes append
-concurrently. `idempotency_key` uses Claude's `tool_use_id` where available — a retried hook
+concurrently. `idempotency_key` uses Claude's `tool_use_id` where available, so a retried hook
 must collapse, and two events a millisecond apart must not.
 
 ## Identity
@@ -80,7 +80,7 @@ Deterministic and explainable in v0.1. Every classification names a `RelevanceSi
 carries prose a human can check. Ordering, strongest first: same resource + write intent
 overlap; same resource; test-for-resource; decision scope; base moved.
 
-Same-file-different-symbol is reported as MEDIUM with the reason stated, not HIGH — the
+Same-file-different-symbol is reported as MEDIUM with the reason stated, not HIGH, because the
 false-alarm rate is what determines whether agents keep reading these warnings.
 
 ## Coherence check
@@ -101,7 +101,7 @@ cooperation. `PostToolUse` is read-only and cannot inject, so it is used for cap
 | Available | Result |
 |---|---|
 | Hooks + git | reads and writes both tracked; sharpest answer |
-| Git only | "these files changed under you" — no read attribution |
+| Git only | "these files changed under you", no read attribution |
 | Hooks, no git | observations recorded; no change detection |
 | Neither | `doctor` says so loudly rather than reporting "coherent" |
 
@@ -133,7 +133,7 @@ The asymmetry is a headline limitation, in the README, not a footnote.
 ## Security and privacy
 
 Everything local; no network, no telemetry, no account. The store holds repository paths,
-branch names, resource paths and — if enabled — the user's prompt text, so its location is
+branch names, resource paths and, if enabled, the user's prompt text, so its location is
 documented and `sincelast reset` deletes it. Never records file contents, only hashes.
 Secrets are redacted from any captured command string. Every git call carries
 `--no-optional-locks`, because this runs beside live agents.
@@ -147,7 +147,7 @@ short. The check shows at most 5 items and counts the rest.
 
 ## Testing
 
-Real git repositories in `tmp_path` — a change detector cannot be tested against mocks.
+Real git repositories in `tmp_path`. A change detector cannot be tested against mocks.
 Captured hook payloads as fixtures, including the subagent shape. Concurrency tests for the
 store: two processes appending, duplicate keys, out-of-order arrival, crash mid-append.
 

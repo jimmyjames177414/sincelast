@@ -12,7 +12,7 @@ The event log lives in `$SINCELAST_HOME`, else `$XDG_STATE_HOME/sincelast`, else
 
 | Recorded | Not recorded |
 |---|---|
-| Repository roots and repo-relative file paths | **File contents — hashes only** |
+| Repository roots and repo-relative file paths | File contents (hashes only) |
 | Branch names, commit and content hashes | Diffs or code |
 | Agent provider, session id, pid, start time | Transcripts or model output |
 | Tool names and tool-use ids | Tool arguments beyond the target path |
@@ -23,17 +23,17 @@ so the claim above is auditable rather than a promise.
 
 ## What it never does
 
-- **Never writes to a repository.** Every git call carries `--no-optional-locks`, because it
-  runs beside live agents and index-lock contention would make it harmful rather than slow.
+- Never writes to a repository. Every git call carries `--no-optional-locks`, because it runs
+  beside live agents and index-lock contention would make it harmful rather than slow.
   Enforced by a runtime allowlist and a test, not by intent.
-- **Never propagates transcripts between agents.** Peers exchange normalised operational
-  facts — a path, a revision, a relevance level — never conversation. Dumping one agent's
-  context into another wastes context, leaks prompts and propagates hallucinations.
-- **Never sends anything anywhere.** No network, no telemetry, no account, no update check.
-- **Never blocks an agent on its own failure.** A hook that cannot reach the store exits 0
+- Never propagates transcripts between agents. Peers exchange normalised operational facts,
+  never conversation: a path, a revision, a relevance level. Dumping one agent's context into
+  another wastes context, leaks prompts and propagates hallucinations.
+- Never sends anything anywhere. No network, no telemetry, no account, no update check.
+- Never blocks an agent on its own failure. A hook that cannot reach the store exits 0
   silently. A crashed coherence tool must not stop work.
-- **Never denies by default.** It warns through `additionalContext`; `permissionDecision`
-  defaults to `allow`. It is an observer.
+- Never denies by default. It warns through `additionalContext`; `permissionDecision` defaults
+  to `allow`. It is an observer.
 
 ## Secrets
 
@@ -47,9 +47,9 @@ store is `0700`. If you work on something you would not want recorded locally, t
 ## Threat model, honestly
 
 `sincelast` runs with your privileges and reads your own agents' tool calls. It is not a
-sandbox and not a security control. The realistic risks it manages are **accidental
-disclosure** — a store or a bug report containing a path or a prompt — and **accidental
-interference** with a running agent. Both are addressed above.
+sandbox and not a security control. The realistic risks it manages are accidental disclosure
+(a store or a bug report containing a path or a prompt) and accidental interference with a
+running agent. Both are addressed above.
 
 It does not defend against a hostile local user, who already has everything it reads. It
 also cannot guarantee coherence: agents that write through the shell bypass hooks, and

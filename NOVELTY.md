@@ -1,14 +1,14 @@
-# NOVELTY.md — sincelast
+# NOVELTY.md: sincelast
 
 Working title was **AgentCoherence**. The gate below renamed it and cut the central analogy,
-because both were already taken — the analogy by a published paper with a shipping
+because both were already taken: the analogy by a published paper with a shipping
 implementation. Every claim is sourced and dated 2026-09-03.
 
 ---
 
 ## 1. Problem
 
-Several coding agents — Claude Code, Codex, Gemini CLI — are launched independently in
+Several coding agents (Claude Code, Codex, Gemini CLI) are launched independently in
 separate terminals against one repository. Agent A reads `src/auth.ts` and reasons about it.
 Agent B edits that file. Agent A keeps working from an understanding that is no longer true,
 and nothing tells it.
@@ -21,14 +21,14 @@ against one repo and ~20 worktrees:
 > with one shared working tree** have **no first-party coordination story**. The only real
 > primitive is a `PreToolUse` `deny` hook — a build-it-yourself kit — and that kit has silent
 > holes."
-> — [anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727), **open**
+> Source: [anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727), **open**
 
 ## 2. Closest existing systems
 
 | System | Evidence | What it is |
 |---|---|---|
-| **[Cohexa-ai/agent-coherence](https://github.com/Cohexa-ai/agent-coherence)** + **[arXiv:2603.15183](https://arxiv.org/abs/2603.15183)** | 12★, PyPI `agent-coherence` **v0.14.0**, pushed 2026-09-03 | **The name and the analogy, already shipped.** "Vendor-neutral MESI + optimistic-concurrency coordinator for multi-agent state — a stale write is denied or returned as a typed conflict, never silently applied." The paper is *Token Coherence: Adapting MESI Cache Protocols to Minimize Synchronization Overhead in Multi-Agent LLM Systems*, reporting **81–95% token savings**. |
-| Claude Code hooks | built in, 32 events | `PreToolUse` can `deny` and inject `additionalContext`. This is the substrate, not a competitor — but "use a deny hook" is the status-quo answer. |
+| **[Cohexa-ai/agent-coherence](https://github.com/Cohexa-ai/agent-coherence)** + **[arXiv:2603.15183](https://arxiv.org/abs/2603.15183)** | 12★, PyPI `agent-coherence` **v0.14.0**, pushed 2026-09-03 | **The name and the analogy, already shipped.** "Vendor-neutral MESI + optimistic-concurrency coordinator for multi-agent state — a stale write is denied or returned as a typed conflict, never silently applied." The paper is *Token Coherence: Adapting MESI Cache Protocols to Minimize Synchronization Overhead in Multi-Agent LLM Systems*, reporting **81-95% token savings**. |
+| Claude Code hooks | built in, 32 events | `PreToolUse` can `deny` and inject `additionalContext`. This is the substrate, not a competitor, but "use a deny hook" is the status-quo answer. |
 | [clash-sh/clash](https://github.com/clash-sh/clash) | 63★ | Pairwise merge simulation across worktrees. Predicts *git* conflicts. |
 | [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) | **93,095★** | Persistent context across sessions. Memory, not invalidation. |
 | [mem0ai/mem0](https://github.com/mem0ai/mem0) | 64,661★ | Memory layer for agents. |
@@ -41,12 +41,12 @@ against one repo and ~20 worktrees:
 | Stale-read invalidation | ✅ | ❌ | ❌ | ❌ | ✅ |
 | Agents must route state through its API | **✅ required** | ✅ | ❌ | ❌ | **❌ observes** |
 | Works for agents already running, not started through it | ❌ | ❌ | ❌ | ✅ | ✅ |
-| Shared state is the real git working tree | ❌ opaque artifacts | ❌ | ✅ | — | ✅ |
+| Shared state is the real git working tree | ❌ opaque artifacts | ❌ | ✅ | - | ✅ |
 | Knows source structure / symbols | ❌ | ❌ | ❌ | ❌ | planned |
 | Cross-provider (Claude + Codex) | via MCP config | partial | n/a | Claude only | ✅ asymmetric |
 | Durable ordered event log | ✅ | ✅ | ❌ | ❌ | ✅ |
 
-## 4. Exact overlap — what is NOT novel
+## 4. Exact overlap: what is NOT novel
 
 Stated plainly, because the central idea as briefed is already published and shipped:
 
@@ -54,7 +54,7 @@ Stated plainly, because the central idea as briefed is already published and shi
    to multi-agent LLM systems, with invalidation signals of roughly 12 tokens and measured
    token savings. Any pitch of the form "cache coherence for AI agents" is describing that
    paper.
-2. **Invalidation-on-write, single-writer/multiple-reader, stale-write rejection** — all
+2. **Invalidation-on-write, single-writer/multiple-reader, stale-write rejection**: all
    implemented in `agent-coherence` v0.14.0, vendor-neutral, with an MCP server.
 3. **Leases, locks, fencing tokens** are 1970s distributed-systems primitives. The brief
    already says not to claim them.
@@ -63,10 +63,10 @@ Stated plainly, because the central idea as briefed is already published and shi
 
 ## 5. What competitors already solve well
 
-- `agent-coherence` — protocol correctness for state routed through it: CAS, typed
+- `agent-coherence`: protocol correctness for state routed through it: CAS, typed
   conflicts, read-generation fences, MESI ownership. Better than anything planned here.
-- `claude-mem` / `mem0` — durable recall across sessions.
-- `clash` — actual merge-conflict prediction, by simulating merges.
+- `claude-mem` / `mem0`: durable recall across sessions.
+- `clash`: actual merge-conflict prediction, by simulating merges.
 
 ## 6. What `sincelast` must NOT duplicate
 
@@ -92,7 +92,7 @@ That leaves a real and specific gap:
 
 1. **Reads are the unit, not writes.** Every coherence system found invalidates *writers*.
    The failure in #76727 is a *reader* continuing from a stale understanding. Capturing a
-   read requires `PostToolUse` on `Read`/`Grep`/`Glob` — a thing that exists, and that
+   read requires `PostToolUse` on `Read`/`Grep`/`Glob`, a thing that exists, and that
    nothing found uses for this.
 2. **The state is a filesystem an unbounded set of processes mutate directly.** No
    coordinator can be in the write path, because the write path is the `Edit` tool and the
@@ -140,8 +140,8 @@ than rediscovering:
 | "AgentCoherence" as a name | PyPI `agent-coherence` occupied; two GitHub repos | PyPI, GitHub API |
 | "Shared memory for AI agents" | claude-mem 93,095★, mem0 64,661★ | GitHub API |
 | "Prevents merge conflicts" | `clash` simulates merges; this does not | clash-sh/clash |
-| "Symbol-level invalidation" | Not in v0.1. Not claimed until implemented | — |
-| "Novel leases" | 1970s primitives | — |
+| "Symbol-level invalidation" | Not in v0.1. Not claimed until implemented | - |
+| "Novel leases" | 1970s primitives | - |
 | "Guarantees coherence" | It cannot. Codex reads are invisible; shell writes bypass hooks | #76727 |
 
 Banned: "first ever", "guarantees", "never miss a change", "solves context rot".
@@ -165,12 +165,12 @@ Reshape:
 
 **Honest sizing:** thinner than `rollcall`. Its defensibility rests entirely on the
 observe-don't-intermediate boundary, and if a provider ever ships first-party cross-session
-coordination — which #76727 explicitly requests — the gap closes. That is a reason to build
+coordination, which #76727 explicitly requests, the gap closes. That is a reason to build
 it now and to say so in the README, not a reason to overstate it.
 
 ## 12. Name check
 
-**`sincelast`** — the question the tool answers: *what changed since I last looked?*
+**`sincelast`**: the question the tool answers: *what changed since I last looked?*
 
 Checked 2026-09-03: PyPI `/simple/sincelast/` → 404, npm → 404,
 `github.com/jimmyjames177414/sincelast` → 404, 6 unrelated GitHub name matches.

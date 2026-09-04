@@ -1,7 +1,7 @@
 # Relevance
 
 `src/sincelast/relevance/` decides, for one agent, which of a peer's changes are worth
-interrupting it about. Detecting that a file moved is arithmetic — git records it without
+interrupting it about. Detecting that a file moved is arithmetic: git records it without
 anyone's cooperation. Deciding that *this* agent should care is the product, and it is the
 problem a coordinator-based system never has to solve: with a coordinator, every peer write
 to a held artifact is relevant by construction. Here peers touch hundreds of files this agent
@@ -20,7 +20,7 @@ walks the AST of every module in the package against an **import allowlist** and
 call list, so the property is checked on every run rather than promised in a docstring.
 
 That is what makes the whole layer testable from fixtures, and it is why `build_check` takes
-`max_shown` and `min_relevance` as plain values rather than reading `Config` — see
+`max_shown` and `min_relevance` as plain values rather than reading `Config`, see
 [Assembling the check](#assembling-the-check).
 
 ## v0.1 is file-level, and that is the load-bearing limitation
@@ -36,7 +36,7 @@ The thesis originally specified that same-file-different-symbol be **reported as
 rather than HIGH, precisely because file-level granularity cannot tell the two cases apart**.
 That instruction cannot be implemented, and the reason is the instruction's own premise:
 routing to MEDIUM requires *detecting* that a different symbol changed, and detecting that is
-symbol tracking. Without it, `classify` has no branch to route — S1 and S2 are byte-identical
+symbol tracking. Without it, `classify` has no branch to route, and S1 and S2 are byte-identical
 inputs to it. Any MEDIUM produced here would therefore be a `DIFFERENT_SYMBOL` claim with
 nothing behind it: a confident narrowing attached to a guess, which is the one thing this
 layer refuses to fabricate.
@@ -49,7 +49,7 @@ granularity limit in the reason on every such invalidation:
 > on**
 
 An over-report is visible in that sentence and measurable as a false-alarm rate. A fabricated
-narrowing is neither. The alternative — dropping *all* same-resource reads to MEDIUM — was
+narrowing is neither. The alternative, dropping *all* same-resource reads to MEDIUM, was
 rejected because it blunts S1, the flagship case the product exists for, to guard against S2,
 whose frequency has not been measured. `COHERENCE-THESIS.md` §S2 has been corrected to match.
 
@@ -67,7 +67,7 @@ observed resource, on the repository-root pseudo-resource, or on some other path
 | `SAME_RESOURCE` from a search or a listing | the agent saw only that the file matched | LOW |
 | `TEST_FOR_RESOURCE` | a test plausibly covering a file the agent read changed | MEDIUM |
 | `BASE_MOVED` | HEAD moved under the agent | MEDIUM |
-| `DIFFERENT_SYMBOL` | never in v0.1 | — |
+| `DIFFERENT_SYMBOL` | never in v0.1 | - |
 
 **Severity is capped by how the agent looked.** A `SEARCH` or `LIST` observation caps any
 signal at LOW. A grep hit shows that a file matched, never what it contains, and treating it
@@ -83,8 +83,8 @@ nothing to say, however many writes landed in between. A file edited and reverte
 agent read is current.
 
 **An agent never invalidates itself.** Compared on `AgentIdentity.key`, which includes
-`agent_id`. Comparing on `session_id` would fold a subagent into its parent — they share one
-session id, per anthropics/claude-code#76727 — and silently swallow every invalidation a
+`agent_id`. Comparing on `session_id` would fold a subagent into its parent (they share one
+session id, per anthropics/claude-code#76727) and silently swallow every invalidation a
 subagent causes for the agent that spawned it.
 
 ### Revisions decide; time breaks the ties revisions cannot
@@ -107,7 +107,7 @@ ambiguous tie produces nothing.
 
 Conservative and closed. `changed` is a test for `source` when all three hold:
 
-* **identical extensions** — `auth.ts` is not covered by `auth.test.js`;
+* **identical extensions**: `auth.ts` is not covered by `auth.test.js`;
 * **the changed basename is one of exactly four strings**, matched literally:
   `X.test<ext>`, `X.spec<ext>`, `X_test<ext>`, `test_X<ext>`, where `X` is the source's stem;
 * **the directories agree** after removing every `test` / `tests` / `__tests__` / `spec` /
@@ -124,22 +124,22 @@ tuned for.
 ## Write collisions
 
 Two or more **live** write intents from **different agents** on one resource produce a single
-`WRITE_COLLISION`. Expired intents do not count — that is scenario S5, the dead claimant: an
+`WRITE_COLLISION`. Expired intents do not count; that is scenario S5, the dead claimant: an
 agent declares an intent and its terminal is closed, and without expiry that intent blocks a
 live agent forever.
 
 **A parent and its own subagent are one claimant.** Collisions compare on
 `provider:session_id` and deliberately ignore `agent_id`, which is the opposite of the
 invalidation rule. Both are right for their question: a parent and its subagent do not race
-each other for a write, because the parent is blocked while the child runs — but a subagent's
+each other for a write, because the parent is blocked while the child runs, but a subagent's
 *completed* write genuinely does invalidate a read the parent made earlier.
 
 ### Liveness is not this layer's
 
 `detect_collisions` filters on **TTL alone**. It never asks whether a claimant's process still
 exists, and `Lease.is_live` is the same arithmetic. `AgentIdentity` carries `pid` and
-`create_time` precisely so that *something* can make that call — and the pair is needed rather
-than the pid alone, because a pid can be recycled — but that something is the store, not here:
+`create_time` precisely so that *something* can make that call, and the pair is needed rather
+than the pid alone because a pid can be recycled. That something is the store, not here:
 liveness is I/O, and this package is pure. Two tests pin it, an AST guard that fails if any
 module reads `.pid` or `.create_time`, and one that builds the same collision three ways (a pid
 that exists nowhere, no pid at all, a genuinely running process) and requires an identical
@@ -150,7 +150,7 @@ vacuously if the claimants had been culled before the comparison ran, so each su
 an inline positive control: flip the one condition under test and the collision fires.
 
 If a caller does cull dead claimants upstream, it should cull only when liveness is
-**positively disproved** — pid and create_time present, and no matching process. Culling on
+**positively disproved**: pid and create_time present, and no matching process. Culling on
 unverifiable liveness would be an asymmetric filter that only ever penalises providers
 generous enough to report a pid, and a Claude background session reports none. A suppressed
 real collision is the same failure class as a confident `COHERENT`, so an unverifiable
@@ -170,7 +170,7 @@ A `DECISION_CONFLICT` is emitted only when **all six** hold:
    nothing.
 3. `decision.text` contains a **negation marker** from a closed list: `do not`, `dont`,
    `does not`, `doesnt`, `must not`, `mustnt`, `should not`, `shouldnt`, `never`,
-   `no longer`, `avoid`. A decision phrased as a mandate — "always validate on the server" —
+   `no longer`, `avoid`. A decision phrased as a mandate, "always validate on the server",
    never fires, because deciding whether an action *fails to do* something requires
    understanding the action, and v0.1 does not.
 4. The **prohibited phrase** is the tokens after the first marker, to the end of that clause
@@ -178,7 +178,7 @@ A `DECISION_CONFLICT` is emitted only when **all six** hold:
    two** content tokens; one is too weak to separate a real contradiction from a passing
    mention.
 5. Those content tokens appear in one clause of the proposal as a **contiguous run** of its
-   content tokens, in order. Presence-anywhere is not enough — "cache the results and refresh
+   content tokens, in order. Presence-anywhere is not enough: "cache the results and refresh
    the tokens" must not trip a decision about caching refresh tokens.
 6. The proposal does not itself negate the phrase: a negation token within **3** raw tokens
    before the run is read as compliance, so "we will not cache refresh tokens" and "remove
@@ -206,20 +206,20 @@ that acquires a lease, stalls past its TTL and wakes up believing it still owns 
 is exactly what a fencing token exists to catch. Tokens are monotonic per resource, so the
 next acquirer holds a strictly higher one and the stale holder is refused.
 
-* `acquire` — grants when unheld or when the held lease has expired, bumping the token.
+* `acquire`: grants when unheld or when the held lease has expired, bumping the token.
   Re-acquiring a lease you already hold keeps your token: an agent that asks twice has not
   lost its epoch.
-* `renew` — the owner only, and **never after expiry**. Renewing there would hand the
+* `renew`: the owner only, and **never after expiry**. Renewing there would hand the
   resource back to an agent that may already have been superseded, without the token moving,
   so nothing downstream could tell the two epochs apart.
-* `release` — the owner only. Releasing an already-expired lease is a no-op, not an error.
-* `check_fence` — the gate. Refuses a token behind the current one (fenced out by a
+* `release`: the owner only. Releasing an already-expired lease is a no-op, not an error.
+* `check_fence`: the gate. Refuses a token behind the current one (fenced out by a
   successor), a token that was never issued, a token belonging to somebody else, and a
   current token on a lapsed lease.
 
 `next_token` takes the highest token ever issued for the resource, because a token derived
 from the currently-held lease alone resets to 1 the moment an expired lease is dropped from
-the store — and a fencing token that can go backwards fences nothing.
+the store, and a fencing token that can go backwards fences nothing.
 
 Ownership is the full `AgentIdentity.key`: a subagent may not act on its parent's lease.
 
@@ -229,8 +229,8 @@ Ownership is the full `AgentIdentity.key`: a subagent may not act on its parent'
 
 **1. Upgrade.** An invalidation on a resource the agent holds a **live write intent** on
 becomes `CRITICAL` with signal `WRITE_INTENT_OVERLAP`. Having read a thing and being about to
-write it is the strongest case in the ordering. `classify` cannot make this call — it is
-handed one observation against one change and never sees intents — so the rule lives in
+write it is the strongest case in the ordering. `classify` cannot make this call: it is
+handed one observation against one change and never sees intents, so the rule lives in
 `rules.upgrade_for_write_intent` and is applied here, which keeps `classify` per-pair and
 pure. Intents are matched on the full `AgentIdentity.key`, so a subagent's intent does not
 upgrade its parent's finding, and expired intents are ignored for the same reason they do not
@@ -257,8 +257,8 @@ finding from a reordered one.
 
 **4. Cap** at `max_shown` (default 5).
 
-`suppressed` adds the three things removed — peer events considered and judged irrelevant,
-findings below the floor, findings past the cap — because to a reader they mean the same
+`suppressed` adds the three things removed: peer events considered and judged irrelevant,
+findings below the floor, findings past the cap, because to a reader they mean the same
 thing. Reporting the count is how a user sees the filter working rather than wondering
 whether anything ran at all. `degraded` is carried through untouched: a confident `COHERENT`
 from a system that could not see is the worst output this tool can produce.
@@ -282,11 +282,11 @@ cannot drift apart silently.
 | `DECISION_CONFLICT` | `DECISION_SCOPE` |
 | `LEASE_CONTENTION` | `NO_SIGNAL` |
 
-`NO_SIGNAL` on a lease is stated rather than defaulted. A lease is contended on a *name* —
-`db-migration`, `deploy:prod` — which need not be a resource at all, so none of the relevance
+`NO_SIGNAL` on a lease is stated rather than defaulted. A lease is contended on a *name*,
+`db-migration` or `deploy:prod`, which need not be a resource at all, so none of the relevance
 signals is evidence about anything there. Reaching for `SAME_RESOURCE` to avoid an
 empty-looking field would be a claim.
 
 Every `Conflict` must state a `reason`; the model's `__post_init__` rejects an empty one, as
-it does for `Invalidation`. Nothing in this layer relies on that guard — a test asserts each
+it does for `Invalidation`. Nothing in this layer relies on that guard; a test asserts each
 producer explains itself on its own.

@@ -1,8 +1,8 @@
 # Integration notes: `rollcall` (shipped as "AgentScope")
 
 Written after reading the finished `rollcall` source, not its README. The working title
-"AgentScope" was killed in that project's novelty gate — `agentscope-ai/agentscope` has
-30,569 stars — so everything below refers to the shipped name, **`rollcall`**.
+"AgentScope" was killed in that project's novelty gate, because `agentscope-ai/agentscope` has
+30,569 stars, so everything below refers to the shipped name, **`rollcall`**.
 
 **Headline conclusion: no runtime dependency, in either direction.** The two projects share
 a *vocabulary*, and `sincelast` can fill an array `rollcall` declares and never populates.
@@ -12,7 +12,7 @@ That is the whole integration, and it is enough.
 
 ## 1. Directly reusable concepts
 
-Not code — patterns that were proven under review and should be repeated:
+Not code, but patterns that were proven under review and should be repeated:
 
 | Concept | Where it lives in `rollcall` | Why it transfers |
 |---|---|---|
@@ -25,7 +25,7 @@ Not code — patterns that were proven under review and should be repeated:
 | **Read-only enforced by test, not intent** | `test_readonly_guarantee.py` | `sincelast` sits in the `PreToolUse` path of live agents. Four independent enforcement layers is the right bar. |
 
 The single most transferable line in `rollcall` is `git --no-optional-locks`. `sincelast`
-reads git far more often — potentially on every tool call — so index-lock contention moves
+reads git far more often, potentially on every tool call, so index-lock contention moves
 from "would be bad" to "would be constant".
 
 ## 2. Schemas that could be shared
@@ -37,12 +37,12 @@ with no dependency edge.
 
 Worth sharing, because both projects must name the same things identically:
 
-- `AgentIdentity` — provider + session id + pid + `create_time`
-- `Repository` — canonical root via `git rev-parse --git-common-dir`
-- `Worktree` — path, branch, HEAD
-- `Revision` — commit sha, plus a content hash for uncommitted state
-- `Resource` — a repo-relative path, canonicalised identically by both
-- `ActivityEvent` — `rollcall` already defines it
+- `AgentIdentity`: provider + session id + pid + `create_time`
+- `Repository`: canonical root via `git rev-parse --git-common-dir`
+- `Worktree`: path, branch, HEAD
+- `Revision`: commit sha, plus a content hash for uncommitted state
+- `Resource`: a repo-relative path, canonicalised identically by both
+- `ActivityEvent`: `rollcall` already defines it
 
 Deliberately **not** shared: `Observation`, `ReadDependency`, `WriteIntent`, `Invalidation`,
 `Decision`, `Lease`, `CoherenceState`. None has any meaning in `rollcall`, and exporting
@@ -54,12 +54,12 @@ them would invite it to grow a coherence model it does not want.
 worse, not merely redundant:
 
 - **Process discovery** (`psutil`, cross-platform, PID-reuse safe, WSL-aware).
-- **Provider session discovery** — `claude agents --json`, including the two coexisting
+- **Provider session discovery**: `claude agents --json`, including the two coexisting
   entry shapes and the fact that background sessions expose no pid.
-- **Worktree enumeration** — `git worktree list --porcelain`, parsed block-wise with
+- **Worktree enumeration**: `git worktree list --porcelain`, parsed block-wise with
   `bare` / `detached` / `locked` / `prunable`.
-- **Ownership correlation** — the process ⟷ session ⟷ worktree join.
-- **Daemon corroboration** — `claude daemon status` exits 0 even when down; `rollcall`
+- **Ownership correlation**: the process ⟷ session ⟷ worktree join.
+- **Daemon corroboration**: `claude daemon status` exits 0 even when down; `rollcall`
   learned to treat only "not running" as actionable.
 
 `sincelast` needs *none* of this at runtime for its core loop, because a hook payload
@@ -77,7 +77,7 @@ human terms", which is presentation, not correctness.
 | Codex session `cwd` + start time | `~/.codex` rollout `session_meta` | Codex peer attribution |
 
 **The important negative:** `rollcall`'s Codex adapter declares `session_state = False`
-because Codex publishes no live session state. `sincelast` inherits that limit exactly —
+because Codex publishes no live session state. `sincelast` inherits that limit exactly:
 it can observe Codex's *file changes* through git, but not its reads, because Codex has no
 equivalent of Claude's `PostToolUse`. Codex is therefore a **write-only peer**: `sincelast`
 can tell Claude that Codex changed something, and cannot tell Codex that Claude did.
@@ -86,7 +86,7 @@ That asymmetry is a headline limitation, not a footnote, and it must be in the R
 
 ## 5. Mappings `sincelast` can consume
 
-The join `rollcall` computes — `session_id → repository → worktree → branch → HEAD` — is
+The join `rollcall` computes, `session_id → repository → worktree → branch → HEAD`, is
 precisely the addressing `sincelast` needs to decide whether two agents are even in the
 same coherence domain. Two agents in different worktrees of one repo share a history but
 not a working tree; two agents in the same worktree share everything.
@@ -110,7 +110,7 @@ README:
   grep: the only sqlite references are Codex's own files, which it probes by name and never
   opens.
 
-Coherence is fundamentally temporal — *what did this agent observe, and when, and has it
+Coherence is fundamentally temporal: *what did this agent observe, and when, and has it
 changed since*. A stateless point-in-time collector cannot answer that, by construction.
 `sincelast` must own a durable, ordered, append-only event log. That is not duplication;
 it is the thing `rollcall` deliberately does not do.
@@ -125,7 +125,7 @@ this repository, 2026-09-03:
   none of them there.
 - **`claude agents --json` listed six sessions, none with a `cwd` under `/mnt/c/_repos`.**
 - `rollcall` therefore reported the repository as `UNCLAIMED` and "0 worktrees hold
-  uncommitted changes and no live process owns them" — which was correct for what it
+  uncommitted changes and no live process owns them", which was correct for what it
   observes, and blind to what was happening.
 
 Both of `rollcall`'s discovery sources are process-level, and an in-process subagent has no
@@ -137,7 +137,7 @@ observable. That is precisely the layer `sincelast` works at.
 
 This is the sharpest available statement of why the two projects are complementary rather
 than overlapping: **`rollcall` observes processes; `sincelast` observes tool calls.** Neither
-can see what the other sees, and merging them would not fix that — it is a property of the
+can see what the other sees, and merging them would not fix that; it is a property of the
 two data sources, not of the code.
 
 ## 7. What must remain completely independent
@@ -157,7 +157,7 @@ strings that nearly match. A canonical-path rule alone justifies it: `rollcall` 
 resolves symlinks, normalises case on Windows and strips trailing separators, and any
 divergence would silently split one repository into two.
 
-Scope it to identity and addressing. Do not put invalidation semantics in a shared spec —
+Scope it to identity and addressing. Do not put invalidation semantics in a shared spec:
 that is `sincelast`'s product and `rollcall` has no opinion about it.
 
 ## 9. Would a hard runtime dependency be a mistake?
@@ -186,7 +186,7 @@ a hook-installing daemon would destroy that.
 
 1. **`sincelast` fills the array `rollcall` declares and never populates.** `rollcall` ships
    an `ActivityEvent` type, a schema `$defs.event`, a `snapshot.events` field and a
-   deserialiser — all currently dead. `sincelast` emits exactly that shape. `rollcall` can
+   deserialiser, all currently dead. `sincelast` emits exactly that shape. `rollcall` can
    later read it from a well-known path with no dependency on `sincelast` and no new
    concepts. That is the cleanest interop available and it was already designed for.
 2. **`sincelast` may optionally shell out to `rollcall --json`** for nicer peer names, if it
@@ -194,4 +194,4 @@ a hook-installing daemon would destroy that.
 3. **Neither declares the other in `pyproject.toml`.** Ever.
 
 If someone later wants coherence state rendered in `rollcall`'s UI, the right move is a new
-`Risk` kind fed from the event file — not a package dependency and not a merged repo.
+`Risk` kind fed from the event file, not a package dependency and not a merged repo.

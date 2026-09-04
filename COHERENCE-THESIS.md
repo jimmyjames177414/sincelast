@@ -1,4 +1,4 @@
-# COHERENCE-THESIS.md — sincelast
+# COHERENCE-THESIS.md: sincelast
 
 Written after [NOVELTY.md](NOVELTY.md) and after probing the actual hook substrate on a real
 machine. Its job is to define terms precisely enough that the implementation cannot drift,
@@ -27,7 +27,7 @@ Three consequences:
    tell Codex that Claude did. This is a stated limitation, not a gap to paper over.
 3. **The write path can never be intercepted.** Agents edit through their own tools and
    through the shell. There is no coordinator in that path and there cannot be one, which is
-   precisely why the incumbent — a coordinator agents call — does not fit this setting.
+   precisely why the incumbent, a coordinator agents call, does not fit this setting.
 
 ## Definitions
 
@@ -36,7 +36,7 @@ Each term is defined so that an implementation and a test can agree on it.
 | Term | Definition |
 |---|---|
 | **Resource** | A repo-relative path, canonicalised identically everywhere. The unit of coherence in v0.1. |
-| **Revision** | What a resource's content was at a moment: the blob hash for tracked content, a content hash for uncommitted state. Never a commit sha alone — a dirty working tree has no commit that describes it. |
+| **Revision** | What a resource's content was at a moment: the blob hash for tracked content, a content hash for uncommitted state. Never a commit sha alone: a dirty working tree has no commit that describes it. |
 | **Symbol** | A named region within a resource. v0.2. Not claimed until implemented. |
 | **AgentIdentity** | provider + session id + pid + process `create_time`. **Not `session_id` alone**: a subagent's hook payload carries its *parent's* session id, so a session-keyed registry silently merges an agent with its own children. |
 | **Observation** | A record that an agent consumed a resource at a revision, at a time, with a stated source. |
@@ -44,7 +44,7 @@ Each term is defined so that an implementation and a test can agree on it.
 | **WriteIntent** | A declared intention to modify a resource, with a TTL. Captured at `PreToolUse`, before the edit lands. |
 | **Change** | An observed transition of a resource from one revision to another, attributed to an agent where attribution is possible and to `UNKNOWN` where it is not. |
 | **Invalidation** | A claim that a specific ReadDependency no longer matches reality, carrying the observed revision, the current revision, the Change that caused it, and a relevance classification with its reason. |
-| **Refresh** | The agent re-reading the resource, which closes the invalidation. Only a real subsequent read closes it — never a dismissal. |
+| **Refresh** | The agent re-reading the resource, which closes the invalidation. Only a real subsequent read closes it, never a dismissal. |
 | **Decision** | A recorded architectural constraint with scope, evidence and author. |
 | **Conflict** | Two claims that cannot both be acted on. Four distinct kinds, below. |
 | **Lease** | Time-bounded exclusive claim on a named resource, with a fencing token. |
@@ -80,7 +80,7 @@ project becomes useless noise.
 
 The one this project exists for is the second row, and its distinguishing feature is that
 **the affected party is the reader, not the writer.** Every coherence system surveyed
-invalidates writers — it denies or rejects a stale write. The failure reported in
+invalidates writers; it denies or rejects a stale write. The failure reported in
 [anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727) is a
 reader continuing to reason from an understanding that is no longer true, and no write of
 its own has happened yet.
@@ -90,19 +90,19 @@ nothing is silently wrong. Stale context is silent and produces plausible, wrong
 
 ## Failure scenarios
 
-**S1 — the flagship.** Claude reads `src/auth.ts` and plans a refactor. Codex edits
+**S1, the flagship.** Claude reads `src/auth.ts` and plans a refactor. Codex edits
 `src/auth.ts`. Claude writes code against the old signature. Git merges cleanly because
 Claude's file and Codex's file are the same file edited at different times; the result
 compiles and is wrong.
 
-**S2 — same file, different regions.** Claude reads `validateToken`. Codex changes
+**S2, same file, different regions.** Claude reads `validateToken`. Codex changes
 `refreshToken` in the same file. File-level tracking says STALE, and enough false alarms make
 the tool ignorable.
 
 **Corrected during implementation.** This section originally said v0.1 would report the case
 as MEDIUM. That is not implementable and asking for it was an error: *detecting* that a change
 was confined to a symbol the agent did not read **is** symbol tracking, so without it there is
-no branch that could route to MEDIUM — every same-resource change looks identical to the
+no branch that could route to MEDIUM: every same-resource change looks identical to the
 classifier. Manufacturing a MEDIUM would attach a confident narrowing to a guess, which is the
 `DIFFERENT_SYMBOL` claim the project refuses to fabricate.
 
@@ -114,25 +114,25 @@ MEDIUM was the alternative and was rejected: it blunts S1, the case this exists 
 against S2, whose frequency has not been measured. Symbol tracking in v0.2 is what actually
 fixes it.
 
-**S3 — the shared checkout.** A session runs `git checkout` in the shared primary tree,
+**S3, the shared checkout.** A session runs `git checkout` in the shared primary tree,
 swapping the working tree out from under every other session mid-task. Hook payloads contain
 the shell command string, but not its effects. Only a git-derived change scan detects this,
 which is another argument for the write side being hook-free.
 
-**S4 — the write-only peer.** Codex changes a file Claude read. Claude can be told. The
+**S4, the write-only peer.** Codex changes a file Claude read. Claude can be told. The
 reverse cannot happen. Declared per provider, never smoothed over.
 
-**S5 — the dead claimant.** An agent declares a write intent and its terminal is closed.
+**S5, the dead claimant.** An agent declares a write intent and its terminal is closed.
 Without pid + `create_time` liveness, the intent blocks a live agent forever.
 
-**S6 — the subagent.** A subagent's hook payload carries the parent's `session_id`. A
+**S6, the subagent.** A subagent's hook payload carries the parent's `session_id`. A
 registry keyed on session id merges parent and child into one agent, so a parent is told its
 own subagent invalidated its reads.
 
 ## The invariant
 
-Before a **consequential** action — the first `Edit`/`Write` to a resource in a turn, a
-commit, a merge, a migration, a deploy — check for invalidations against that agent's live
+Before a **consequential** action (the first `Edit`/`Write` to a resource in a turn, a
+commit, a merge, a migration, a deploy) check for invalidations against that agent's live
 dependencies, and surface only what is relevant, with its reason.
 
 Deliberately *not* on every tool call. `PreToolUse` sits in the agent's critical path; a
@@ -163,5 +163,5 @@ output silently no-ops, and subagent hook semantics are undocumented.
 
 A coherence tool that is silently not running is worse than no coherence tool, because the
 user believes they are covered. **`sincelast doctor` must therefore prove the hooks fire
-end-to-end** — by triggering a real event and observing it arrive — rather than checking that
+end-to-end**, by triggering a real event and observing it arrive, rather than checking that
 a config file contains the right text.
