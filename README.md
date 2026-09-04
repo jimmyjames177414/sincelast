@@ -3,55 +3,91 @@
 
 # sincelast
 
-**Your agent read that file four minutes ago. Another agent has changed it since.**
+**Records what each agent read, then tells that agent which of its peers' changes actually
+invalidate it — with the reason, before it acts.**
+
+[![ci](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml/badge.svg)](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml)
+[![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 </div>
 
-## WHAT IS THIS?
+One asymmetry makes this possible, and it is the whole architecture:
 
-Several coding agents work one repository at once. One reads a file and reasons about it;
-another edits it; the first keeps going from an understanding that is no longer true.
+> **Detecting a peer's *writes* needs no hooks — git already records them.
+> Detecting your own *reads* does.**
 
-`sincelast` records what each agent read, watches the repository for changes, and tells an
-agent **only the changes that matter to it** — before it acts, with the reason.
+So a peer with no hook surface at all — Codex, a shell command, a colleague in an editor — is
+still visible as a writer. And a `git checkout` that swaps the working tree out from under
+every other session is caught even though **hooks cannot see shell commands**.
 
 ```bash
-sincelast diff
+uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast --demo diff
 ```
 
 ```
 WHAT CHANGED SINCE YOU LAST ACTED
 
   HIGH    src/auth.ts
-          you read this at 059ac9a3 and codex/payments changed it to 9d88b833
+          you read this at 66c88a1; it is now 66ffb19 (changed by codex/payments)
+  HIGH    src/config.ts
+          you read this at d5990c0; it is now c3e4a30 (author unknown)
+  MEDIUM  tests/auth.test.ts
+          a test covering a file you read changed: you read src/auth.ts and codex/payments
+          changed tests/auth.test.ts
 
   28 peer events suppressed as irrelevant
+
+  DEGRADED
+  - codex is a write-only peer: it publishes no hook surface, so its reads are invisible here
+    and it cannot be warned about yours
 ```
 
-## WHY DOES IT EXIST?
+`--demo` renders a bundled synthetic fixture and says so in a header the block above elides.
+The line that matters most is **`28 peer events suppressed as irrelevant`** — peers touch
+hundreds of files an agent does not care about, and deciding which ones matter to *this*
+agent's active work is the actual product.
 
-Because this is an open ticket on Anthropic's own tracker, filed with 30 days of measured
-data by someone running 15–20 concurrent sessions against one repository:
+## The gap this sits in
+
+Running several coding agents against one repository is now ordinary, and coordinating them
+is an open ticket on Anthropic's own tracker, filed with 30 days of measured data by someone
+running 15–20 concurrent sessions against a single repo:
 
 > "Heavy users who run **many independently-launched Claude Code sessions against one repo
 > with one shared working tree** have **no first-party coordination story**."
 > — [anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727)
 
-## THE ONE THING IT DOES DIFFERENTLY
+The same 30 days recorded **6,075 writes (44%)** into the primary shared checkout and **4,010
+(29%)** into a worktree by absolute path. Agents are demonstrably writing into trees other
+agents are reading, which is the precondition for a stale read and the reason this is worth
+building now.
+
+That issue also records two constraints this project adopted on day one rather than
+rediscovering: key a write guard on the **target path**, never on the session's cwd — a
+cwd-keyed gate would have wrongly denied all 4,010 correct absolute-path writes — and never
+treat `session_id` as agent identity, because a subagent's hook payload carries its
+*parent's* id.
+
+## How a stale read gets caught
+
+```mermaid
+flowchart TD
+  R["PostToolUse hook<br/>Read · Grep · Glob"] --> D["record the dependency<br/>agent A read src/auth.ts at 66c88a1"]
+  W["a peer writes the file<br/>Claude · Codex · a shell command · a human"] --> G["git sees new content<br/>no hook required"]
+  D --> Q{"is it still the<br/>blob A read?"}
+  G --> Q
+  Q -- "unchanged" --> N["stay silent"]
+  Q -- "changed" --> C["classify and explain<br/>HIGH · MEDIUM · suppressed"]
+  C --> S["sincelast diff · sincelast check<br/>exit 2 needs attention · exit 3 could not see"]
+```
 
 Every comparable system puts itself in the **write** path: agents obtain and commit state
 through its API. `sincelast` watches the **read** path, through hooks the provider already
-ships, and the shared state is your real git working tree.
+ships, and the shared state is your real git working tree — not an artifact store the agents
+have to be re-plumbed into.
 
-That is possible because of one asymmetry, which is the whole architecture:
-
-> **Detecting a peer's writes needs no hooks — git already records them.
-> Detecting your own reads does.**
-
-So a peer with no hook surface at all — Codex, a shell command, a colleague in an editor —
-is still visible as a writer. And a `git checkout` that swaps the working tree out from under
-every other session is detected even though **hooks cannot see shell commands.**
-
-## WHAT IT IS NOT
+## What it is not, and who does those better
 
 Read [NOVELTY.md](NOVELTY.md) before assuming this is new. Most of it is not.
 
@@ -66,21 +102,25 @@ Read [NOVELTY.md](NOVELTY.md) before assuming this is new. Most of it is not.
 - **Not an orchestrator, a lock server, or a chat bus.**
 
 The narrow thing it does that those do not: **invalidation driven by observed reads, for
-agents it did not launch, over a real git working tree.**
+agents it did not launch, over a real git working tree.** `agent-coherence`'s own
+documentation is where that boundary is checkable — it "does not passively observe", its
+Claude Code support "requires pre-configuration in the MCP client's config file", and it
+"cannot retroactively guard agents already running."
 
-## HONESTY IS ENFORCED, NOT PROMISED
+## Honesty is enforced by the types, not promised
 
 - **Every classification states its reason.** An `Invalidation` without one is rejected by the
   type. A severity with no explanation is a horoscope, and one confident false alarm teaches an
   agent to ignore every warning after it.
 - **`UNVERIFIED` is not a pass.** A check that could not see exits `3`, never `0`. A
-  `sincelast check` in a pre-commit hook fails when it is blind.
+  `sincelast check` in a pre-commit hook fails when it is blind — otherwise the one situation
+  you installed it for, hooks silently not firing, would look identical to all-clear.
 - **`doctor` proves hooks fire** by observing a real event, not by reading config text —
   because hook failure is silent in at least four ways, all verified on a real machine.
 - **v0.1 tracks whole files**, and says so in every invalidation it raises. Symbol-level
   tracking is v0.2 and is not claimed anywhere.
 
-## PROVIDER SUPPORT, AND AN HONEST ASYMMETRY
+## Codex is a write-only peer
 
 | Provider | Its reads | Its writes |
 |---|:--:|:--:|
@@ -88,30 +128,35 @@ agents it did not launch, over a real git working tree.**
 | **Codex** | ❌ no hook surface | ✅ via git |
 | Gemini / Copilot / OpenCode | ❌ | ✅ via git |
 
-**Codex is a write-only peer.** `sincelast` can tell Claude that Codex changed something, and
-can never warn Codex that Claude did. That is a headline limitation, not a footnote.
+`sincelast` can tell Claude that Codex changed something, and can never warn Codex that Claude
+did. That is a headline limitation, not a footnote, and every run that is subject to it prints
+a `DEGRADED` block saying so.
 
-## INSTALL
+## Install
+
+Nothing here is published to a package index. Run it straight from git:
 
 ```bash
-uvx sincelast install    # prints what to add; never writes your settings
-sincelast doctor         # proves the hooks actually fire
+uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast install
+uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast doctor
 ```
 
 Python 3.10+, **zero required dependencies**. The store is stdlib `sqlite3` under
-`$XDG_STATE_HOME/sincelast`, created `0700`. `sincelast reset` deletes it.
+`$XDG_STATE_HOME/sincelast` (`LOCALAPPDATA` on Windows), created `0700`. `sincelast reset`
+deletes it. For a checkout you can hack on, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**Installation is not silent, deliberately.** Hooks do not run in an untrusted directory, the
-trust dialog is skipped entirely under `claude -p`, a settings file that fails validation is
-ignored without an error, and a tool-matching hook registered with `matcher: "*"` was observed
-producing nothing across hundreds of tool calls while other hooks in the same file fired.
-`install` prints; you paste; `doctor` proves.
+**Installation is deliberately not silent.** `install` prints the hook settings and never
+writes your `settings.json`; you paste them; `doctor` proves they fire. That sequence exists
+because hooks fail quietly: they do not run in an untrusted directory, the trust dialog is
+skipped entirely under `claude -p`, a settings file that fails validation is ignored without
+an error, and a tool-matching hook registered with `matcher: "*"` was observed producing
+nothing across hundreds of tool calls while other hooks in the same file fired.
 
-## COMMANDS
+## Commands
 
 ```bash
 sincelast diff       # what changed that matters to me
-sincelast check      # is it safe to act now?      exit 2 = attention, 3 = could not see
+sincelast check      # is it safe to act now?
 sincelast status     # agents, dependencies, intents here
 sincelast doctor     # are the hooks actually firing?
 sincelast decisions  # the decision ledger
@@ -120,7 +165,13 @@ sincelast events     # the append-only log
 sincelast export --format rollcall
 ```
 
-## WORKS WITH `rollcall`, DEPENDS ON NEITHER
+| Exit code | Meaning |
+|---:|---|
+| `0` | Nothing you read has changed underneath you |
+| `2` | Findings — something you read has changed and it matters |
+| `3` | `UNVERIFIED`. The check could not see, so it refuses to report all-clear |
+
+## Works with `rollcall`, depends on neither
 
 [`rollcall`](https://github.com/jimmyjames177414/rollcall) answers *"what are all my agents
 doing?"* — it observes **processes**. `sincelast` answers *"what changed underneath me?"* — it
@@ -132,10 +183,10 @@ they were working in it, **zero OS processes had that working directory**, and
 the hook layer.
 
 `sincelast export --format rollcall` emits `rollcall`'s own `ActivityEvent` shape, which
-`rollcall` declares and never populates. **Neither project depends on the other**, and neither
-appears in the other's `pyproject.toml`.
+`rollcall` declares and never populates. The boundary is a file format in one direction:
+**neither project depends on the other**, and neither appears in the other's `pyproject.toml`.
 
-## READ NEXT
+## Read next
 
 - [NOVELTY.md](NOVELTY.md) — the prior-art gate. It renamed this project and cut the central
   metaphor, and lists what competitors do better.
@@ -143,13 +194,16 @@ appears in the other's `pyproject.toml`.
   look alike and are not, and what would prove the thesis wrong.
 - [AGENTSCOPE-INTEGRATION-NOTES.md](AGENTSCOPE-INTEGRATION-NOTES.md) — why there is no runtime
   dependency in either direction.
-- [docs/relevance.md](docs/relevance.md) · [docs/store.md](docs/store.md) ·
-  [docs/providers.md](docs/providers.md) · [SECURITY.md](SECURITY.md)
+- [docs/relevance.md](docs/relevance.md) — how a change is classified, and when it is suppressed.
+- [docs/store.md](docs/store.md) · [docs/providers.md](docs/providers.md) ·
+  [docs/cli.md](docs/cli.md) · [SECURITY.md](SECURITY.md)
 
-## WHEN NOT TO USE THIS
+## When not to use this
 
 One agent at a time cannot go stale against itself. This earns its place when several agents
-share one repository, and not before.
+share one repository, and not before. If a provider ever ships first-party cross-session
+coordination — which #76727 explicitly asks for — the gap this fills closes, and that is a
+reason to say so here rather than to overstate it.
 
 ---
 
