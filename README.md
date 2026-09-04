@@ -77,8 +77,8 @@ flowchart TD
   W["a peer writes the file<br/>Claude · Codex · a shell command · a human"] --> G["git sees new content<br/>no hook required"]
   D --> Q{"is it still the<br/>blob A read?"}
   G --> Q
-  Q -- "unchanged" --> N["stay silent"]
-  Q -- "changed" --> C["classify and explain<br/>HIGH · MEDIUM · suppressed"]
+  Q -->|unchanged| N["stay silent"]
+  Q -->|changed| C["classify and explain<br/>HIGH · MEDIUM · suppressed"]
   C --> S["sincelast diff · sincelast check<br/>exit 2 needs attention · exit 3 could not see"]
 ```
 
