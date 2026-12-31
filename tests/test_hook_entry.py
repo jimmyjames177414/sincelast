@@ -27,6 +27,7 @@ from conftest import (
     requires_git,
 )
 from sincelast.config import Config
+from sincelast.identity import path_key
 from sincelast.model import ActionKind, Relevance
 
 
@@ -505,7 +506,7 @@ def test_evidence_is_filed_under_the_same_key_doctor_asks_about(
     nested = git_repo / "src"
     payload = {**CLAUDE_READ_PAYLOAD, "cwd": str(nested)}
 
-    assert hook.project_dir_for(payload) == str(git_repo)
+    assert hook.project_dir_for(payload) == path_key(str(git_repo))
     _run(payload, io.StringIO())
     assert install.read_evidence(Config(), str(git_repo)) is not None
 
@@ -534,7 +535,7 @@ def test_the_base_commit_is_stamped_on_capture(
     store = core.open_store(Config())
     try:
         observations = store.observations(
-            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+            "claude:sess-claude-1:-", repo_root=path_key(str(git_repo)), since_s=7200
         )
     finally:
         store.close()
@@ -811,7 +812,7 @@ def test_a_read_is_captured_end_to_end(
         if not events:
             pytest.skip("the provider layer is not translating reads yet")
         observations = store.observations(
-            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+            "claude:sess-claude-1:-", repo_root=path_key(str(git_repo)), since_s=7200
         )
     finally:
         store.close()

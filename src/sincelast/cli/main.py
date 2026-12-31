@@ -36,7 +36,7 @@ from typing import IO, Any
 
 from ..config import Config
 from ..events import Event, EventKind
-from ..identity import AgentIdentity
+from ..identity import AgentIdentity, path_key
 from ..model import (
     ActionKind,
     CoherenceCheck,
@@ -131,7 +131,7 @@ def _repo_root(args: argparse.Namespace) -> str:
         found = gitscan.repo_root_for(start)
     except Exception:  # no git is a degradation, not a failure
         found = None
-    return found or os.path.abspath(start)
+    return found or path_key(start)  # the form events are filed under
 
 
 def _open_store(config: Config) -> tuple[Any, str | None]:

@@ -23,6 +23,7 @@ import pytest
 import sincelast.cli as cli
 from conftest import requires_git
 from sincelast.events import Event, EventKind
+from sincelast.identity import path_key
 
 # Imported by name, never as ``from sincelast.cli import main``: the package attribute
 # ``cli.main`` is the public *function*, and this is the *module* beside it.
@@ -238,7 +239,7 @@ def test_a_broken_git_layer_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
     code, out, err = run("status")
     assert code == 0, err
     assert "Traceback" not in out + err
-    assert os.getcwd() in out
+    assert path_key(os.getcwd()) in out
 
 
 def test_an_unexpected_exception_becomes_a_message_not_a_traceback(
@@ -396,7 +397,7 @@ def _log(*events: Any) -> None:
 def _observe_event(agent: Any, path: str, *, key: str, repo_root: str | None = None) -> Any:
     from conftest import REPO, make_observation, make_resource
 
-    root = repo_root or REPO
+    root = path_key(repo_root or REPO)  # the form the CLI looks up; not REPO on Windows
     observation = make_observation(agent=agent, resource=make_resource(path, repo_root=root))
     return Event(
         kind=EventKind.OBSERVE,
@@ -411,7 +412,7 @@ def _observe_event(agent: Any, path: str, *, key: str, repo_root: str | None = N
 def _intent_event(agent: Any, path: str, *, key: str, repo_root: str | None = None) -> Any:
     from conftest import REPO, make_resource, make_write_intent
 
-    root = repo_root or REPO
+    root = path_key(repo_root or REPO)  # the form the CLI looks up; not REPO on Windows
     # Stamped now, not at the fixture epoch: an expired intent is correctly ignored, which
     # would make these tests pass for the wrong reason.
     intent = make_write_intent(
@@ -440,7 +441,7 @@ def test_an_agent_that_read_something_is_preferred_over_one_that_merely_acted() 
             kind=EventKind.NOTE,
             at=datetime.now(timezone.utc),
             agent_key=writer.key,
-            repo_root=REPO,
+            repo_root=path_key(REPO),
             payload={"agent": writer.to_json(), "text": "later than the read"},
             idempotency_key="n1",
         ),
@@ -692,7 +693,7 @@ def test_a_task_can_be_checked_against_the_decision_ledger(git_repo: Path) -> No
     and neither is a proposal."""
     from conftest import make_agent
 
-    root = str(git_repo)
+    root = path_key(str(git_repo))
     agent = make_agent("sess-D", label="web-api")
     _log(
         _observe_event(agent, "src/auth.ts", key="r1", repo_root=root),
@@ -720,7 +721,7 @@ def test_a_task_can_be_checked_against_the_decision_ledger(git_repo: Path) -> No
 def test_a_task_within_the_rules_raises_no_decision_conflict(git_repo: Path) -> None:
     from conftest import make_agent
 
-    root = str(git_repo)
+    root = path_key(str(git_repo))
     agent = make_agent("sess-D", label="web-api")
     _log(
         _observe_event(agent, "src/auth.ts", key="r1", repo_root=root),
@@ -742,7 +743,7 @@ def test_a_ledger_with_nothing_to_scope_against_is_reported(git_repo: Path) -> N
     Skipping quietly is the same silence the degraded field exists to break."""
     from conftest import make_agent
 
-    root = str(git_repo)
+    root = path_key(str(git_repo))
     _log(
         _observe_event(
             make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1", repo_root=root
@@ -764,7 +765,7 @@ def test_an_unchecked_ledger_is_reported_rather_than_ignored(git_repo: Path) -> 
     without looking."""
     from conftest import make_agent
 
-    root = str(git_repo)
+    root = path_key(str(git_repo))
     _log(
         _observe_event(
             make_agent("sess-D", label="web-api"), "src/auth.ts", key="r1", repo_root=root
