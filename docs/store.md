@@ -301,7 +301,7 @@ first use, never at module scope -- this module is imported by every hook proces
 
 | | `psutil` present | `psutil` absent |
 |---|---|---|
-| No such pid | `DEAD` | `DEAD` (`os.kill(pid, 0)` → `ProcessLookupError`) |
+| No such pid | `DEAD` | `DEAD` (`os.kill(pid, 0)` → `ProcessLookupError`); `UNKNOWN` on Windows, where that call sends Ctrl-C |
 | Pid exists, creation time matches | `ALIVE` | `UNKNOWN` -- the stdlib check cannot read a creation time |
 | Pid exists, creation time differs | `DEAD` (reused pid) | `UNKNOWN` |
 | Pid exists, not readable | `UNKNOWN` | `UNKNOWN` |
