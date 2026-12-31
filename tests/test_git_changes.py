@@ -156,6 +156,26 @@ def test_a_modification_the_agent_never_observed_is_not_reported(
 
 
 @requires_git
+def test_a_modified_test_of_an_observed_file_is_reported(
+    git_repo: Path, state_dir: Path, git_helper: Any
+) -> None:
+    """The README's MEDIUM line. The agent read auth.ts and never opened its test."""
+    config = _config(state_dir)
+    (git_repo / "tests").mkdir()
+    for name in ("auth.test.ts", "other.test.ts"):
+        (git_repo / "tests" / name).write_text("// first\n")
+    git_helper(git_repo, "add", "-A")
+    git_helper(git_repo, "commit", "-qm", "tests")
+    known = _known(config, git_repo, "src/auth.ts")
+    assert changes_since(config, str(git_repo), known) == []
+
+    for name in ("auth.test.ts", "other.test.ts"):
+        (git_repo / "tests" / name).write_text("// a peer's version\n")
+
+    assert _paths(changes_since(config, str(git_repo), known)) == ["tests/auth.test.ts"]
+
+
+@requires_git
 def test_the_base_moving_is_reported_on_the_repository_resource(
     git_repo: Path, state_dir: Path, git_helper: Any
 ) -> None:

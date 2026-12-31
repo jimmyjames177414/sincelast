@@ -526,6 +526,24 @@ def test_a_peer_with_hooks_is_named_as_the_writer(git_repo: Path) -> None:
 
 
 @requires_git
+def test_a_changed_test_of_a_file_that_was_read_is_reported(git_repo: Path) -> None:
+    from conftest import _git
+
+    (git_repo / "tests").mkdir()
+    (git_repo / "tests/auth.test.ts").write_text("// first\n")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "tests")
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=str(git_repo / "src/auth.ts"))
+    later = datetime.now(timezone.utc).timestamp() + 5
+    (git_repo / "tests/auth.test.ts").write_text("// a peer's version\n")
+    os.utime(git_repo / "tests/auth.test.ts", (later, later))
+
+    code, out, _ = run("diff", "--repo", str(git_repo), "--agent", "claude:sess-A:-")
+    assert code == main_module.EXIT_ATTENTION
+    assert "MEDIUM" in out and "tests/auth.test.ts" in out
+
+
+@requires_git
 def test_an_agents_own_edit_is_not_reported_back_to_it(git_repo: Path) -> None:
     _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=str(git_repo / "src/auth.ts"))
     assert _edit(git_repo, "sess-A", "src/auth.ts", "// one\n", "w1") == ""

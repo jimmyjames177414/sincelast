@@ -48,7 +48,8 @@ A writer is named only when it is a Claude Code session with these hooks on. A c
 Codex, a script or a person is reported all the same, as made by "an unattributed writer".
 The line that matters most is `28 peer events suppressed as irrelevant`. Peers touch hundreds
 of files an agent does not care about, and deciding which ones matter to *this* agent's active
-work is the actual product.
+work is the actual product. In a live run the number counts new files; changes to existing
+files the agent never read are left out before the count.
 
 ## The gap this sits in
 

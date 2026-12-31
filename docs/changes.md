@@ -81,8 +81,10 @@ file the only baseline available is HEAD, a different question wearing the same 
 Reporting them would inflate every scan with churn the agent has no dependency on, and
 volume is how a warning becomes invisible.
 
-Creations are the exception, because a file that did not exist cannot be in `known`. They
-are measured against HEAD rather than against the agent's start, so `Change.at` carries the
+Two kinds of file are the exception: creations, because a file that did not exist cannot be
+in `known`, and a modified test of a file that is in `known` (by the naming convention in
+[relevance.md](relevance.md)), because what is expected of that file has moved. A test that
+was changed and already committed shows up as the base moving, not here. Both are measured against HEAD rather than against the agent's start, so `Change.at` carries the
 file's **mtime** and a caller that knows when its agent started can discard the ones that
 predate it. At most `_MAX_CREATED` (500) are returned.
 
