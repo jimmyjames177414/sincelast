@@ -601,6 +601,22 @@ def test_a_check_with_only_tracked_reads_is_still_an_all_clear(git_repo: Path) -
     assert code == main_module.EXIT_OK, out
 
 
+def test_events_of_a_folder_without_git_are_found_under_another_spelling(tmp_path: Path) -> None:
+    """Events are filed under the canonical path. A symlink is another name for the same folder,
+    as upper and lower case are on Windows."""
+    folder, link = tmp_path / "plain", tmp_path / "link"
+    folder.mkdir()
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    (folder / "a.py").write_text("one\n")
+    _fire(folder, "sess-A", "PostToolUse", "Read", "t1", file_path=str(folder / "a.py"))
+    code, out, _ = run("status", "--repo", str(link))
+    assert code == 0
+    assert "sess-A" in out
+
+
 def test_a_recorded_decision_reads_back_through_the_store() -> None:
     """The payload has to be the shape ``core`` decodes, or it is written and never read."""
     state = pytest.importorskip("sincelast.core.state")
