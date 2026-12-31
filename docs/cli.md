@@ -155,6 +155,11 @@ The CLI is not an agent, so `check` and `diff` have to answer on someone's behal
 recently active one, because an agent with no reads has no dependencies and answering for it
 produces a confident `COHERENT` that means only "this agent never looked at anything".
 
+Reads are seen only through the `Read`, `Grep` and `Glob` tools. When the agent has no
+recorded read at all, or also opened files in the shell (`cat`, `head`, `sed -n` and the
+like), `check` and `diff` say so as a `degraded` reason and exit `3` instead of `0`. Reads
+through other programs, a script that prints a file for example, are not noticed.
+
 When more than one agent has live reads, the choice is named as a `degraded` reason. Pass
 `--agent <provider:session:agent>` to answer for a different one; `sincelast status` lists
 the keys.

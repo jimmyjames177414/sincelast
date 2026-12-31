@@ -466,6 +466,56 @@ def test_agent_can_be_named_explicitly() -> None:
     assert "codex/payments" in out
 
 
+@requires_git
+@pytest.mark.parametrize("also_uses_read", [False, True])
+def test_a_file_read_with_cat_is_never_an_all_clear(git_repo: Path, also_uses_read: bool) -> None:
+    """The hooks cannot see what `cat` showed. The file has changed since, `check` cannot know
+    it, and so the answer is UNVERIFIED and exit 3, not COHERENT and exit 0."""
+    from sincelast.cli import hook
+
+    def fire(event: str, tool: str, use: str, **tool_input: str) -> None:
+        payload = {
+            "session_id": "sess-A",
+            "cwd": str(git_repo),
+            "hook_event_name": event,
+            "tool_name": tool,
+            "tool_use_id": use,
+            "tool_input": tool_input,
+        }
+        hook.run(json.dumps(payload), stdout=io.StringIO(), budget_s=30)
+
+    if also_uses_read:
+        fire("PostToolUse", "Read", "t1", file_path=str(git_repo / "src" / "cache.ts"))
+    fire("PreToolUse", "Bash", "t2", command="cat src/auth.ts")
+    (git_repo / "src" / "auth.ts").write_text("// a peer's version\n")
+
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_UNVERIFIED
+    assert "COHERENT" not in out
+    assert "cat" in out
+
+
+@requires_git
+def test_a_check_with_only_tracked_reads_is_still_an_all_clear(git_repo: Path) -> None:
+    from sincelast.cli import hook
+
+    for event, tool, tool_input in (
+        ("PostToolUse", "Read", {"file_path": str(git_repo / "src" / "auth.ts")}),
+        ("PreToolUse", "Bash", {"command": "npm test 2>&1 | tail -5"}),
+    ):
+        payload = {
+            "session_id": "sess-A",
+            "cwd": str(git_repo),
+            "hook_event_name": event,
+            "tool_name": tool,
+            "tool_use_id": tool,
+            "tool_input": tool_input,
+        }
+        hook.run(json.dumps(payload), stdout=io.StringIO(), budget_s=30)
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_OK, out
+
+
 def test_a_recorded_decision_reads_back_through_the_store() -> None:
     """The payload has to be the shape ``core`` decodes, or it is written and never read."""
     state = pytest.importorskip("sincelast.core.state")

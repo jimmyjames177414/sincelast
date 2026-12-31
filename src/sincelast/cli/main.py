@@ -247,6 +247,42 @@ def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
     ]
 
 
+def _unseen_reads(
+    config: Config, agent_key: str, observations: Sequence[Observation], events: Sequence[Event]
+) -> list[str]:
+    """Why an empty answer for this agent would not be an all-clear.
+
+    Reads are only visible through the Read, Grep and Glob tools. An agent that opened its
+    files with ``cat`` leaves nothing to compare, and "nothing to compare" must not come out
+    as COHERENT.
+    """
+    from .. import gitscan
+    from ..providers.claude import SHELL_READ
+
+    reasons: list[str] = []
+    if all(o.resource.path == gitscan.REPO_RESOURCE_PATH for o in observations):
+        reasons.append(
+            f"no file read was recorded for this agent in the last {config.dependency_ttl_s / 60:g} "
+            "minutes, so there is nothing to compare against"
+        )
+    since = _now().timestamp() - config.dependency_ttl_s
+    readers = [
+        str(event.payload.get("detail"))
+        for event in events
+        if event.kind is EventKind.NOTE
+        and event.agent_key == agent_key
+        and event.payload.get("action") == SHELL_READ
+        and event.at.timestamp() >= since
+    ]
+    if readers:
+        reasons.append(
+            f"this agent also read files in the shell ({len(readers)}x: "
+            f"{', '.join(sorted(set(readers)))}). Only the Read, Grep and Glob tools are "
+            "tracked, so a change to those files is not reported here."
+        )
+    return reasons
+
+
 def _live_check(
     config: Config, args: argparse.Namespace, repo_root: str, action: ActionKind
 ) -> CoherenceCheck:
@@ -292,6 +328,7 @@ def _live_check(
             store.observations(agent_key, repo_root=repo_root, since_s=config.dependency_ttl_s)
         )
         known = {o.resource.path: o.revision for o in observations}
+        degraded.extend(_unseen_reads(config, agent_key, observations, events))
         if observations and gitscan.REPO_RESOURCE_PATH not in known:
             degraded.append(
                 "no base commit has been recorded for this agent, so a `git checkout` or "

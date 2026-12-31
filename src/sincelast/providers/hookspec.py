@@ -195,7 +195,11 @@ def pre_tool_use_output(
     approve either: ``allow`` makes Claude Code skip its own permission question. A tool that
     denies an edit on a heuristic would be a coordinator, which is the thing this is not.
     """
-    if permission_decision is not None and permission_decision not in {"allow", "deny", "request_permission"}:
+    if permission_decision is not None and permission_decision not in {
+        "allow",
+        "deny",
+        "request_permission",
+    }:
         raise ContractError(f"unknown permissionDecision {permission_decision!r}")
     specific: dict[str, Any] = {"hookEventName": "PreToolUse"}
     if permission_decision:

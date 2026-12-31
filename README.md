@@ -113,7 +113,9 @@ already running."
   agent to ignore every warning after it.
 - **`UNVERIFIED` is not a pass.** A check that could not see exits `3`, never `0`. A
   `sincelast check` in a pre-commit hook fails when it is blind. Otherwise the one situation
-  you installed it for, hooks silently not firing, would look identical to all-clear.
+  you installed it for, hooks silently not firing, would look identical to all-clear. The same
+  goes for an agent that opened its files with `cat`: only the `Read`, `Grep` and `Glob` tools
+  are tracked, so `check` says what it did not see and exits `3`.
 - `doctor` proves hooks fire by observing a real event, not by reading config text, because
   hook failure is silent in at least four ways, all verified on a real machine.
 - **v0.1 tracks whole files**, and says so in every invalidation it raises. Symbol-level

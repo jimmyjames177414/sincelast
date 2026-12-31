@@ -326,6 +326,35 @@ def test_prompt_text_is_redacted_too(config: Config) -> None:
     assert "src/auth.ts" in event.payload["text"]
 
 
+@pytest.mark.parametrize(
+    ("command", "reader"),
+    [
+        ("cat src/auth.ts", "cat"),
+        ("cd web && sed -n '1,40p' src/auth.ts", "sed"),
+        ("ls; head -20 src/auth.ts | grep token", "head"),
+        ("pytest -q | tail -5", None),
+        ("cat > notes.md <<EOF\nhi\nEOF", None),
+        ("cat <<EOF\nhi\nEOF", None),
+        ("sed -i s/a/b/ src/auth.ts", None),
+        ("git log --oneline", None),
+    ],
+)
+def test_a_shell_command_that_prints_a_file_leaves_a_note(
+    config: Config, command: str, reader: str | None
+) -> None:
+    payload = {
+        "session_id": "sess-1",
+        "cwd": "/repo",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "t1",
+        "tool_input": {"command": command},
+    }
+    events = translate_hook(config, payload, now=T0)
+    assert [e.payload["detail"] for e in events] == ([reader] if reader else [])
+    assert all("command" not in e.payload for e in events), "the name is enough"
+
+
 def test_an_unremarkable_shell_command_is_not_recorded(config: Config) -> None:
     assert translate_hook(config, payload("claude_pre_bash_benign")) == []
 

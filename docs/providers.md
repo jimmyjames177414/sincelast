@@ -34,7 +34,7 @@ answer.
 | `PostToolUse` | `Read` | `OBSERVE` / `READ` | The signal that exists nowhere else. |
 | `PostToolUse` | `Grep`, `Glob` | `OBSERVE` / `SEARCH` | Weaker: the agent saw that a file matched, not its contents. One event per matched file when the response lists them, capped at 50 with the tail counted. A search whose response lists no files records nothing: an observation needs a resource and a revision, and a search scope is a directory with neither. |
 | `PreToolUse` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | `WRITE_INTENT` | Carries `ttl_s` from config. |
-| `PreToolUse` | `Bash` | `NOTE` | Only when the command is consequential (commit, merge, worktree swap, deploy, migrate, delete). Command string redacted. Everything else produces nothing: a `NOTE` per `ls` would bury the ones that matter. |
+| `PreToolUse` | `Bash` | `NOTE` | Only when the command is consequential (commit, merge, worktree swap, deploy, migrate, delete). Command string redacted. A command that prints a file (`cat`, `head`, `sed` ...) leaves a `NOTE` with only the program's name, so that `check` can say it did not see that read. Everything else produces nothing: a `NOTE` per `ls` would bury the ones that matter. |
 | `PostToolUse` | `Edit`, `Write` | `CHANGE` | Attributed to the agent. |
 | `Stop`, `SubagentStop` | - | `SESSION_END` | |
 | `FileChanged` | - | `CHANGE` | Unattributed, `Source.PROVIDER`. **Payload shape unverified.** |

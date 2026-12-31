@@ -112,6 +112,18 @@ _SHELL_ACTIONS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ),
 )
 
+SHELL_READ = "shell_read"
+"""``action`` of the NOTE left when a shell command printed a file. It is not an observation:
+the command says neither which bytes were shown nor reliably which file, so it can only tell
+``check`` that this agent knows things sincelast never saw."""
+
+# A reader at the start of a command, not one behind a pipe: `cat a.py` shows a file, while
+# `pytest | tail -5` shows the output of a program. `cat > f` and `cat <<EOF` write, and
+# `sed -i` prints nothing.
+_SHELL_READER = re.compile(
+    r"(?:^|&&|\|\||[;\n(])\s*(cat|bat|head|tail|less|more|nl|tac|sed|awk)(?!\s+-i)\s+(?![<>|&;])\S"
+)
+
 
 # --------------------------------------------------------------------------- identity
 
@@ -570,15 +582,40 @@ def _shell_events(
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str) or not command.strip():
         return []
-    classified = _shell_action(command)
-    if classified is None:
-        return []
-    action, detail = classified
     root = _event_root(payload)
     if not root:
         return []
+    events: list[Event] = []
+    reader = _SHELL_READER.search(command)
+    if reader is not None:
+        # The program's name only. The command itself adds nothing `check` can use.
+        body = {
+            "agent": agent.to_json(),
+            "at": at.isoformat(),
+            "tool_name": "Bash",
+            "action": SHELL_READ,
+            "detail": reader.group(1),
+            "tool_use_id": tool_use_id,
+            "source": Source.HOOK.value,
+        }
+        key = _key(EventKind.NOTE, tool_use_id, [agent.key, root, reader.group(1)], SHELL_READ)
+        events.append(
+            _event(
+                EventKind.NOTE,
+                at=at,
+                agent=agent,
+                repo_root=root,
+                payload=body,
+                idempotency_key=key,
+            )
+        )
+    classified = _shell_action(command)
+    if classified is None:
+        return events
+    action, detail = classified
     safe = redact_secrets(command)
     return [
+        *events,
         _event(
             EventKind.NOTE,
             at=at,
@@ -595,7 +632,7 @@ def _shell_events(
                 "source": Source.HOOK.value,
             },
             idempotency_key=_key(EventKind.NOTE, tool_use_id, [agent.key, root, safe, action]),
-        )
+        ),
     ]
 
 
