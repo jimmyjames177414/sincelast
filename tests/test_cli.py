@@ -544,6 +544,28 @@ def test_a_changed_test_of_a_file_that_was_read_is_reported(git_repo: Path) -> N
 
 
 @requires_git
+def test_a_finished_write_is_no_longer_a_collision(git_repo: Path) -> None:
+    """The warning says neither write has landed. Once B's has, it would be untrue."""
+    target = str(git_repo / "src/auth.ts")
+    _fire(git_repo, "sess-B", "PreToolUse", "Edit", "w1", file_path=target)
+    said = _fire(git_repo, "sess-A", "PreToolUse", "Edit", "w2", file_path=target)
+    assert "write_collision" in said, "B has only announced its write: a real collision"
+
+    (git_repo / "src/auth.ts").write_text("// B's version\n")
+    _fire(git_repo, "sess-B", "PostToolUse", "Edit", "w1", file_path=target)
+    said = _fire(git_repo, "sess-A", "PreToolUse", "Edit", "w3", file_path=target)
+    assert "write_collision" not in said
+
+    _, out, _ = run("--json", "status", "--repo", str(git_repo))
+    assert [i["agent"]["session_id"] for i in json.loads(out)["write_intents"]] == ["sess-A"]
+
+    # B starts again on the same file: that is a new intent, and a collision again.
+    _fire(git_repo, "sess-B", "PreToolUse", "Edit", "w4", file_path=target)
+    said = _fire(git_repo, "sess-A", "PreToolUse", "Edit", "w5", file_path=target)
+    assert "write_collision" in said
+
+
+@requires_git
 def test_an_agents_own_edit_is_not_reported_back_to_it(git_repo: Path) -> None:
     _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=str(git_repo / "src/auth.ts"))
     assert _edit(git_repo, "sess-A", "src/auth.ts", "// one\n", "w1") == ""

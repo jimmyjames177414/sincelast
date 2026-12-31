@@ -277,6 +277,32 @@ def collapse_intents(intents: Sequence[WriteIntent]) -> list[WriteIntent]:
     return sorted(newest.values(), key=lambda i: (to_utc(i.at), i.resource.path))
 
 
+def close_written(intents: Sequence[WriteIntent], events: Iterable[Event]) -> list[WriteIntent]:
+    """Drop every intent whose own agent has since finished writing that resource.
+
+    An intent says a write is about to land. Once the hook has seen it land it is a change,
+    and holding on to the intent until its TTL would report a collision with a write that is
+    already in the file.
+    """
+    landed: dict[tuple[str, str, str], datetime] = {}
+    for event in events:
+        if event.kind is not EventKind.CHANGE:
+            continue
+        by = decode_identity(event.payload.get("by"))
+        resource = decode_resource(event.payload.get("resource"))
+        if by is None or resource is None:
+            continue
+        key = (by.key, resource.repo_root, resource.path)
+        landed[key] = max(landed.get(key, to_utc(event.at)), to_utc(event.at))
+    return [
+        intent
+        for intent in intents
+        if (key := (intent.agent.key, intent.resource.repo_root, intent.resource.path))
+        not in landed
+        or to_utc(intent.at) > landed[key]
+    ]
+
+
 # --------------------------------------------------------------------------- ledgers
 
 
@@ -474,7 +500,7 @@ def project_state(
 
     live_intents = tuple(
         intent
-        for intent in collapse_intents(intents)
+        for intent in close_written(collapse_intents(intents), events)
         if intent.is_live(moment) and _process_not_dead(intent.agent, is_alive)
     )
     active_decisions = tuple(fold_decisions(decisions.values()))

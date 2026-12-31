@@ -48,6 +48,7 @@ from ..model import Decision, Lease, Observation, WriteIntent
 from . import EventStore, schema
 from .liveness import is_dead
 from .state import (
+    close_written,
     collapse_intents,
     collapse_reads,
     decode_decision,
@@ -336,21 +337,26 @@ class SqliteEventStore(EventStore):
         With ``live_only``, an intent is dropped when its TTL has passed **or** when its
         owning process is provably gone. Scenario S5: a closed terminal must not hold a file
         against a live agent for the rest of the TTL. Provably is the operative word -- an
-        intent whose liveness cannot be determined is kept, and the TTL remains its bound.
+        intent whose liveness cannot be determined is kept, and the TTL remains its bound. An
+        intent also ends when its own write has landed.
         """
         conn = self._connection()
         try:
             cursor = conn.execute(
                 f"SELECT {schema.EVENT_COLUMNS} FROM events"
-                " WHERE kind = ? AND repo_root = ? ORDER BY seq",
-                (EventKind.WRITE_INTENT.value, repo_root),
+                " WHERE kind IN (?, ?) AND repo_root = ? ORDER BY seq",
+                (EventKind.WRITE_INTENT.value, EventKind.CHANGE.value, repo_root),
             )
-            rows = cursor.fetchall()
+            events = [_row_to_event(row) for row in cursor.fetchall()]
         except sqlite3.Error as exc:
             raise StoreUnavailable(f"cannot read write intents: {exc}") from exc
         decoded = [
             intent
-            for intent in (decode_write_intent(_row_to_event(row).payload) for row in rows)
+            for intent in (
+                decode_write_intent(event.payload)
+                for event in events
+                if event.kind is EventKind.WRITE_INTENT
+            )
             if intent is not None
         ]
         collapsed = collapse_intents(decoded)
@@ -359,7 +365,7 @@ class SqliteEventStore(EventStore):
         now = self._clock()
         return [
             intent
-            for intent in collapsed
+            for intent in close_written(collapsed, events)
             if intent.is_live(now) and not is_dead(intent.agent.pid, intent.agent.create_time)
         ]
 

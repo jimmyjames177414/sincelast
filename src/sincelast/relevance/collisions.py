@@ -58,7 +58,7 @@ def detect_collisions(intents: Sequence[WriteIntent], now: datetime) -> list[Con
                 summary=f"{len(families)} agents intend to write {resource.path}",
                 reason=(
                     f"{' and '.join(claimants)} each declared a live write intent on "
-                    f"{resource.path}; neither write has landed, so one of them should defer "
+                    f"{resource.path}; neither write has been seen to land, so one of them should defer "
                     f"rather than both discovering it at merge"
                 ),
                 subjects=(resource.path,),

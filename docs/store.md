@@ -224,7 +224,9 @@ With `live_only`, an intent is dropped when its TTL has passed **or** when its o
 is *provably* gone. That is scenario S5: an agent declares a write intent, its terminal is
 closed, and without a liveness check the claim blocks a live agent for the rest of the TTL.
 Provably is the operative word -- an intent whose liveness cannot be determined is kept, and
-the TTL remains its bound.
+the TTL remains its bound. An intent also ends when the hook has seen that agent's own write
+land (`PostToolUse` on `Edit` and `Write`; an intent by `MultiEdit` or `NotebookEdit` runs until
+its TTL).
 
 ### `next_token(scope)`
 
