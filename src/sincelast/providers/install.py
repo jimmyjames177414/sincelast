@@ -36,7 +36,7 @@ from ..events import Event, EventKind
 from ..identity import path_key
 from ..version import __version__
 from .claude import registrations
-from .hookspec import HookRegistration, settings_fragment
+from .hookspec import HookRegistration
 
 __all__ = [
     "SILENT_FAILURE_MODES",
@@ -246,7 +246,6 @@ def install_plan(config: Config, project_dir: str) -> list[str]:
     target = project / ".claude" / "settings.json"
     default = registrations(config)
     optional = tuple(r for r in registrations(config, include_optional=True) if r.optional)
-    fragment = json.dumps(settings_fragment(default), indent=2, sort_keys=True)
 
     steps: list[str] = [
         f"sincelast {__version__} install plan for {path_key(project_dir)}",
@@ -254,8 +253,8 @@ def install_plan(config: Config, project_dir: str) -> list[str]:
         "yours, and a tool that edits it silently has already broken the promise it sells.",
         "",
         f"1. Open or create {target}",
-        "2. Merge this into it (keep any hooks you already have -- entries are a list per event):",
-        fragment,
+        "2. Merge the settings printed above into it (keep any hooks you already have -- entries "
+        "are a list per event).",
         "",
         "3. Trust the directory ONCE, interactively:",
         f"     cd {project} && claude",

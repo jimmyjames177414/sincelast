@@ -171,20 +171,23 @@ the keys.
 ```json
 {
   "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }] }
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
-    "PostToolUse": [
-      {
-        "matcher": "Read|Grep|Glob|NotebookRead",
-        "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }]
-      }
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
     "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-        "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }]
-      }
+      {"matcher": "Bash|Edit|MultiEdit|NotebookEdit|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Edit|Glob|Grep|Read|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "SubagentStop": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ]
   }
 }

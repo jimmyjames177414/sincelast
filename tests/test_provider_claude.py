@@ -153,7 +153,7 @@ def test_the_settings_fragment_groups_entries_by_event(config: Config) -> None:
     assert set(fragment) == {"hooks"}
     entry = fragment["hooks"]["PostToolUse"][0]
     assert entry["hooks"][0]["command"] == "sincelast hook"
-    assert entry["hooks"][0]["timeout"] == 2
+    assert entry["hooks"][0]["timeout"] == 5
     assert "matcher" not in fragment["hooks"]["Stop"][0], "a non-tool event takes no matcher"
 
 

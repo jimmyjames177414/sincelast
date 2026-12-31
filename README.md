@@ -135,12 +135,16 @@ so.
 
 ## Install
 
-Nothing here is published to a package index. Run it straight from git:
+Nothing here is published to a package index. Install it straight from git:
 
 ```bash
-uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast install
-uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast doctor
+uv tool install git+https://github.com/jimmyjames177414/sincelast
+sincelast install
+sincelast doctor
 ```
+
+`uvx` is enough to look at the demo, not for this: the hooks call `sincelast`, so the command
+has to stay on your `PATH`.
 
 Python 3.10+, zero required dependencies. The store is stdlib `sqlite3` under
 `$XDG_STATE_HOME/sincelast` (`LOCALAPPDATA` on Windows), created `0700`. `sincelast reset`

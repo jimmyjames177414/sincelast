@@ -268,10 +268,25 @@ def test_install_prints_and_never_writes(tmp_path: Path) -> None:
     assert "changed nothing" in out
 
 
+def test_install_prints_one_settings_block_and_every_hook_in_it() -> None:
+    """Two blocks with different matchers and timeouts leave the reader to guess which to
+    paste, and the shorter one did not record who wrote a file."""
+    _, out, _ = run("install")
+    assert out.count('"hooks": {') == 1
+    settings, _ = json.JSONDecoder().raw_decode(out[out.index("{") :])
+    _, as_json, _ = run("--json", "install")
+    assert json.loads(as_json)["settings"] == settings
+    (post,) = settings["hooks"]["PostToolUse"]
+    assert set(post["matcher"].split("|")) == {"Read", "Grep", "Glob", "Edit", "Write"}
+
+
 def test_install_never_registers_a_wildcard_matcher() -> None:
     """A hook configured with matcher '*' produced nothing across hundreds of tool calls in
     a live session while others in the same file fired normally."""
-    settings = main_module.HOOK_SETTINGS["hooks"]
+    from sincelast.config import Config
+    from sincelast.providers import hook_settings
+
+    settings = hook_settings(Config())["hooks"]
     matchers = [
         entry.get("matcher")
         for entries in settings.values()

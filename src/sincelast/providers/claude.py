@@ -832,7 +832,8 @@ def registrations(
     the user's own words and an opt-out that still runs the hook would be a lie.
     """
     command = hook_command(executable)
-    timeout = max(1, round(config.timeout_s))
+    # The provider's clock also counts the start of Python, so it gets more than our own budget.
+    timeout = max(1, round(config.timeout_s)) + 3
     default: list[HookRegistration] = [
         HookRegistration(
             event="SessionStart",
@@ -855,7 +856,10 @@ def registrations(
             command=command,
             matcher="|".join(sorted((*READ_TOOLS, *POST_WRITE_TOOLS))),
             timeout_s=timeout,
-            why="Read capture. The one signal that exists nowhere else. Cannot inject.",
+            why=(
+                "Read capture, the one signal that exists nowhere else, and which agent finished "
+                "which write. Cannot inject."
+            ),
         ),
         HookRegistration(
             event="Stop",

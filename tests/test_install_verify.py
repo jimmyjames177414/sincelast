@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from sincelast.config import Config
-from sincelast.providers import install_plan, verify_hooks
+from sincelast.providers import hook_settings, install_plan, verify_hooks
 from sincelast.providers.install import (
     evidence_path,
     read_evidence,
@@ -111,10 +111,7 @@ def test_the_plan_never_emits_a_wildcard_matcher(config: Config, project: Path) 
         assert '"matcher": "*"' not in line
         assert "'matcher': '*'" not in line
 
-    body = "\n".join(lines)
-    start = body.index("{")
-    fragment = json.loads(body[start : body.index("\n\n", start)])
-    for entries in fragment["hooks"].values():
+    for entries in hook_settings(config)["hooks"].values():
         for entry in entries:
             matcher = entry.get("matcher")
             assert matcher is None or ("*" not in matcher and matcher.split("|"))

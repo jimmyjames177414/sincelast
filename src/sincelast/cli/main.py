@@ -64,26 +64,6 @@ attention" untrustworthy in the other direction, so the exit code carries *confi
 alongside findings, and ``CoherenceCheck.coherent`` stays a true statement about findings
 alone."""
 
-HOOK_SETTINGS: dict[str, Any] = {
-    "hooks": {
-        "UserPromptSubmit": [
-            {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
-        ],
-        "PostToolUse": [
-            {
-                "matcher": "Read|Grep|Glob|NotebookRead",
-                "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}],
-            }
-        ],
-        "PreToolUse": [
-            {
-                "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}],
-            }
-        ],
-    }
-}
-
 
 # --------------------------------------------------------------------------- plumbing
 
@@ -590,24 +570,22 @@ def cmd_doctor(config: Config, args: argparse.Namespace, out: IO[str], err: IO[s
 def cmd_install(config: Config, args: argparse.Namespace, out: IO[str], err: IO[str]) -> int:
     del err
     project_dir = _repo_root(args)
-    try:
-        from .. import providers
+    from .. import providers
 
-        steps = list(providers.install_plan(config, project_dir))
-    except Exception:  # the printed plan must survive an absent provider layer
-        steps = []
+    settings = providers.hook_settings(config)
+    steps = list(providers.install_plan(config, project_dir))
 
     if _flag(args, "json"):
         _write(
             out,
             json.dumps(
-                {"project_dir": project_dir, "settings": HOOK_SETTINGS, "steps": steps}, indent=2
+                {"project_dir": project_dir, "settings": settings, "steps": steps}, indent=2
             ),
         )
         return EXIT_OK
 
     _write(out, f"Add this to {Path(project_dir) / '.claude' / 'settings.json'}:\n")
-    _write(out, json.dumps(HOOK_SETTINGS, indent=2))
+    _write(out, json.dumps(settings, indent=2))
     _write(out, "")
     for step in steps:
         _write(out, f"  - {step}")
