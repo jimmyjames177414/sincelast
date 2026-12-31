@@ -146,13 +146,13 @@ def test_the_fixture_decodes_through_the_real_store_contract() -> None:
             assert state.decode_lease(event.payload) is not None, event.payload
 
 
-def test_it_contains_a_write_only_peer() -> None:
-    """Codex publishes no hook surface: it can be reported as a writer and never warned as a
-    reader. That asymmetry is a headline limitation, not a footnote."""
-    events = demo.demo_events()
-    codex = [e for e in events if e.agent_key.startswith("codex:")]
-    assert [e for e in codex if e.kind is EventKind.CHANGE], "codex must be seen writing"
-    assert not [e for e in codex if e.kind is EventKind.OBSERVE], "codex reads are unobservable"
+def test_it_names_only_writers_that_a_live_run_could_name() -> None:
+    """Codex publishes no hook surface, so its writes arrive through git with no name on them.
+    A demo that showed "changed by codex/..." would promise what no real run can print."""
+    named = [i.change.by for i in demo.demo_check().invalidations if i.change.by is not None]
+    assert named
+    assert {by.provider for by in named} == {"claude"}
+    assert not [e for e in demo.demo_events() if e.agent_key.startswith("codex:")]
 
 
 def test_it_contains_a_high_same_resource_invalidation() -> None:
@@ -161,7 +161,7 @@ def test_it_contains_a_high_same_resource_invalidation() -> None:
     assert high.relevance is Relevance.HIGH
     assert high.signal is RelevanceSignal.SAME_RESOURCE
     assert high.observed != high.current
-    assert high.change.by is not None and high.change.by.provider == "codex"
+    assert high.change.by is not None and high.change.by.display == "claude/payments"
     assert high.change.source is Source.GIT
     assert high.reason.strip()
 

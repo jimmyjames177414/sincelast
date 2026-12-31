@@ -481,27 +481,68 @@ def test_agent_can_be_named_explicitly() -> None:
     assert "codex/payments" in out
 
 
+def _fire(root: Path, session: str, event: str, tool: str, use: str, **tool_input: str) -> str:
+    """One hook call, the way Claude Code makes it. Returns what the hook printed."""
+    from sincelast.cli import hook
+
+    payload = {
+        "session_id": session,
+        "cwd": str(root),
+        "hook_event_name": event,
+        "tool_name": tool,
+        "tool_use_id": use,
+        "tool_input": tool_input,
+    }
+    out = io.StringIO()
+    hook.run(json.dumps(payload), stdout=out, budget_s=30)
+    return out.getvalue()
+
+
+def _edit(root: Path, session: str, path: str, text: str, use: str) -> str:
+    """A whole Edit: the hook before it, the write itself, the hook after it."""
+    target = str(root / path)
+    said = _fire(root, session, "PreToolUse", "Edit", use, file_path=target)
+    (root / path).write_text(text)
+    _fire(root, session, "PostToolUse", "Edit", use, file_path=target)
+    return said
+
+
+@requires_git
+def test_a_peer_with_hooks_is_named_as_the_writer(git_repo: Path) -> None:
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=str(git_repo / "src/auth.ts"))
+    _edit(git_repo, "sess-B", "src/auth.ts", "// B's version\n", "w1")
+
+    code, out, _ = run("--json", "diff", "--repo", str(git_repo), "--agent", "claude:sess-A:-")
+    assert code == main_module.EXIT_ATTENTION
+    (found,) = json.loads(out)["invalidations"]
+    assert found["change"]["by"]["session_id"] == "sess-B"
+    assert "claude/sess-B changed it" in found["reason"]
+
+    # Somebody else wrote over it afterwards: B's name must not stay on that.
+    (git_repo / "src/auth.ts").write_text("// a script's version\n")
+    _, out, _ = run("--json", "diff", "--repo", str(git_repo), "--agent", "claude:sess-A:-")
+    (found,) = json.loads(out)["invalidations"]
+    assert found["change"]["by"] is None
+
+
+@requires_git
+def test_an_agents_own_edit_is_not_reported_back_to_it(git_repo: Path) -> None:
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=str(git_repo / "src/auth.ts"))
+    assert _edit(git_repo, "sess-A", "src/auth.ts", "// one\n", "w1") == ""
+    assert _edit(git_repo, "sess-A", "src/auth.ts", "// two\n", "w2") == ""
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_OK, out
+
+
 @requires_git
 @pytest.mark.parametrize("also_uses_read", [False, True])
 def test_a_file_read_with_cat_is_never_an_all_clear(git_repo: Path, also_uses_read: bool) -> None:
     """The hooks cannot see what `cat` showed. The file has changed since, `check` cannot know
     it, and so the answer is UNVERIFIED and exit 3, not COHERENT and exit 0."""
-    from sincelast.cli import hook
-
-    def fire(event: str, tool: str, use: str, **tool_input: str) -> None:
-        payload = {
-            "session_id": "sess-A",
-            "cwd": str(git_repo),
-            "hook_event_name": event,
-            "tool_name": tool,
-            "tool_use_id": use,
-            "tool_input": tool_input,
-        }
-        hook.run(json.dumps(payload), stdout=io.StringIO(), budget_s=30)
-
     if also_uses_read:
-        fire("PostToolUse", "Read", "t1", file_path=str(git_repo / "src" / "cache.ts"))
-    fire("PreToolUse", "Bash", "t2", command="cat src/auth.ts")
+        cache = str(git_repo / "src" / "cache.ts")
+        _fire(git_repo, "sess-A", "PostToolUse", "Read", "t1", file_path=cache)
+    _fire(git_repo, "sess-A", "PreToolUse", "Bash", "t2", command="cat src/auth.ts")
     (git_repo / "src" / "auth.ts").write_text("// a peer's version\n")
 
     code, out, _ = run("check", "--repo", str(git_repo))
@@ -512,21 +553,9 @@ def test_a_file_read_with_cat_is_never_an_all_clear(git_repo: Path, also_uses_re
 
 @requires_git
 def test_a_check_with_only_tracked_reads_is_still_an_all_clear(git_repo: Path) -> None:
-    from sincelast.cli import hook
-
-    for event, tool, tool_input in (
-        ("PostToolUse", "Read", {"file_path": str(git_repo / "src" / "auth.ts")}),
-        ("PreToolUse", "Bash", {"command": "npm test 2>&1 | tail -5"}),
-    ):
-        payload = {
-            "session_id": "sess-A",
-            "cwd": str(git_repo),
-            "hook_event_name": event,
-            "tool_name": tool,
-            "tool_use_id": tool,
-            "tool_input": tool_input,
-        }
-        hook.run(json.dumps(payload), stdout=io.StringIO(), budget_s=30)
+    auth = str(git_repo / "src" / "auth.ts")
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "t1", file_path=auth)
+    _fire(git_repo, "sess-A", "PreToolUse", "Bash", "t2", command="npm test 2>&1 | tail -5")
     code, out, _ = run("check", "--repo", str(git_repo))
     assert code == main_module.EXIT_OK, out
 
@@ -740,7 +769,7 @@ def test_status_reports_agents_dependencies_and_intents() -> None:
     assert "DEPENDENCIES" in out
     assert "WRITE INTENTS" in out
     assert "claude/web-api" in out
-    assert "codex/payments" in out
+    assert "claude/payments" in out
     assert "src/auth.ts" in out
 
 

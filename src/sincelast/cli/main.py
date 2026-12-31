@@ -315,7 +315,9 @@ def _live_check(
                 "`git reset` under it cannot be detected. It is stamped on capture, so one "
                 "more tool call in this repository clears this."
             )
-        changes = gitscan.changes_since(config, repo_root, known)
+        changes = hook_module.peer_changes(
+            events, gitscan.changes_since(config, repo_root, known), agent_key
+        )
         invalidations = hook_module.strongest_invalidations(relevance, observations, changes)
         moment = _now()
         state = core_module.project_state(events, now=moment, config=config, repo_root=repo_root)

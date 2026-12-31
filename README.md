@@ -29,11 +29,11 @@ uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast --demo 
 WHAT CHANGED SINCE YOU LAST ACTED
 
   HIGH    src/auth.ts
-          you read this at 66c88a1; it is now 66ffb19 (changed by codex/payments)
+          you read this at 66c88a1; it is now 66ffb19 (changed by claude/payments)
   HIGH    src/config.ts
           you read this at d5990c0; it is now c3e4a30 (author unknown)
   MEDIUM  tests/auth.test.ts
-          a test covering a file you read changed: you read src/auth.ts and codex/payments
+          a test covering a file you read changed: you read src/auth.ts and claude/payments
           changed tests/auth.test.ts
 
   28 peer events suppressed as irrelevant
@@ -44,6 +44,8 @@ WHAT CHANGED SINCE YOU LAST ACTED
 ```
 
 `--demo` renders a bundled synthetic fixture and says so in a header the block above elides.
+A writer is named only when it is a Claude Code session with these hooks on. A change by
+Codex, a script or a person is reported all the same, as made by "an unattributed writer".
 The line that matters most is `28 peer events suppressed as irrelevant`. Peers touch hundreds
 of files an agent does not care about, and deciding which ones matter to *this* agent's active
 work is the actual product.
@@ -130,8 +132,7 @@ already running."
 | Gemini / Copilot / OpenCode | ❌ | ✅ via git |
 
 `sincelast` can tell Claude that Codex changed something, and can never warn Codex that Claude
-did. That is a headline limitation. Every run subject to it prints a `DEGRADED` block saying
-so.
+did, nor name Codex as the one who did it. That is a headline limitation.
 
 ## Install
 

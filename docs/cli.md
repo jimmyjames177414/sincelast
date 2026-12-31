@@ -64,7 +64,7 @@ so `--json` consumers can tell the two apart via `degraded`.
 WHAT CHANGED SINCE YOU LAST ACTED
 
   HIGH    src/auth.ts
-          you read this at 66c88a1; codex/payments changed it to 66ffb19
+          you read this at 66c88a1; claude/payments changed it to 66ffb19
   MEDIUM  tests/auth.test.ts
           a test covering a file you read changed
 

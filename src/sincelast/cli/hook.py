@@ -28,6 +28,7 @@ built from constants below, never assembled from payload data.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import sys
@@ -40,6 +41,7 @@ from ..config import Config
 from ..identity import AgentIdentity
 from ..model import (
     ActionKind,
+    Change,
     CoherenceCheck,
     Conflict,
     Invalidation,
@@ -59,6 +61,7 @@ __all__ = [
     "last_task_text",
     "latest_observations",
     "main",
+    "peer_changes",
     "project_dir_for",
     "run",
     "strongest_invalidations",
@@ -174,6 +177,36 @@ def strongest_invalidations(
                 best = candidate
         if best is not None:
             found.append(best)
+    return found
+
+
+def peer_changes(events: Sequence[Any], changes: Sequence[Change], agent_key: str) -> list[Change]:
+    """Name the writer where a hook saw the write, and drop the agent's own writes.
+
+    git knows what a file holds now, never who wrote it. A hook ``CHANGE`` event knows both,
+    so the two are joined on path and content: the name is used only when the bytes on disk
+    are exactly the bytes that agent left there. Anything else stays unattributed.
+    """
+    from ..core.state import decode_identity, decode_resource, decode_revision
+    from ..events import EventKind
+
+    writers: dict[tuple[str, str], AgentIdentity] = {}
+    for event in events:
+        if event.kind is not EventKind.CHANGE or not isinstance(event.payload, dict):
+            continue
+        by = decode_identity(event.payload.get("by"))
+        resource = decode_resource(event.payload.get("resource"))
+        after = decode_revision(event.payload.get("after"))
+        if by is not None and resource is not None and after is not None:
+            writers[(resource.path, after.value)] = by
+
+    found: list[Change] = []
+    for change in changes:
+        by = writers.get((change.resource.path, change.after.value)) if change.after else None
+        if by is None:
+            found.append(change)
+        elif by.key != agent_key:
+            found.append(dataclasses.replace(change, by=by))
     return found
 
 
@@ -308,11 +341,13 @@ def compute_check(
             store.observations(identity.key, repo_root=repo_root, since_s=config.dependency_ttl_s)
         )
         known = {o.resource.path: o.revision for o in observations}
-        changes = gitscan.changes_since(config, repo_root, known)
+        events = list(store.read_since(0, repo_root=repo_root))
+        changes = peer_changes(
+            events, gitscan.changes_since(config, repo_root, known), identity.key
+        )
 
         invalidations = strongest_invalidations(relevance, observations, changes)
 
-        events = list(store.read_since(0, repo_root=repo_root))
         state = core.project_state(events, now=moment, config=config, repo_root=repo_root)
         intents = list(state.write_intents)
 

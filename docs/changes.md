@@ -90,9 +90,10 @@ predate it. At most `_MAX_CREATED` (500) are returned.
 
 `Change.by` is always `None`. This layer sees content, not authorship: the commit author of
 an uncommitted edit is whoever ran `git config` last, and putting a peer's name on a change
-they did not make is worse than saying nothing. The join that *can* attribute a change,
-matching it against write intents and edit events from the hook side, happens above, with
-evidence. An unattributed change still invalidates.
+they did not make is worse than saying nothing. The join that *can* attribute a change
+happens above, in `cli.hook.peer_changes`: when a hook saw an agent leave exactly the bytes
+that are on disk now, that agent is named, and its own writes are not reported back to it.
+Everything else, Codex included, stays unattributed and still invalidates.
 
 ### Failure is surfaced, never rendered as "nothing changed"
 
