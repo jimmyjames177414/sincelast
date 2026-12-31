@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sincelast"
 version = "0.1.0"
-description = "Tell a coding agent what changed underneath it, before it acts. Read-dependency invalidation for independently-launched Claude Code and Codex sessions."
+description = "Tell a coding agent what changed underneath it, as it acts. Read-dependency invalidation for independently-launched Claude Code and Codex sessions."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

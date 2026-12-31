@@ -1,4 +1,4 @@
-"""sincelast -- tell a coding agent what changed underneath it, before it acts.
+"""sincelast -- tell a coding agent what changed underneath it, as it acts.
 
 Several agents work one repository at once. One reads a file and reasons about it; another
 edits that file; the first keeps going from an understanding that is no longer true. This

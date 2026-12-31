@@ -961,7 +961,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common()
     parser = argparse.ArgumentParser(
         prog="sincelast",
-        description="Tell a coding agent what changed underneath it, before it acts.",
+        description="Tell a coding agent what changed underneath it, as it acts.",
         parents=[common],
     )
     parser.add_argument("--version", action="version", version=f"sincelast {__version__}")

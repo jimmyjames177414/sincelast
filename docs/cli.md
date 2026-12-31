@@ -212,7 +212,7 @@ emits exactly one line:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}
 ```
 
-Four rules it never breaks:
+What it never breaks, and what it cannot do:
 
 - **It never blocks the agent.** Any internal failure exits `0` with no output.
 - **It never exceeds `Config.timeout_s`** (2 s by default). The work runs on a watchdog
@@ -220,6 +220,9 @@ Four rules it never breaks:
 - **It takes no permission decision.** This is an observer, not a gate; the warning travels
   in `additionalContext` and `permissionDecision` is never sent. Sending `allow` would make
   Claude Code skip the question it would otherwise ask you before that command.
+- **It comes with the result, not before it.** Claude Code gives the agent the note together
+  with the result of the tool call, so it corrects a write that has landed. For an answer
+  before anything happens there is `sincelast check`.
 - **Output is well formed or absent.** A bare `{"permissionDecision": ...}` without the
   `hookSpecificOutput` wrapper silently no-ops
   ([anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727)),

@@ -4,7 +4,7 @@
 # sincelast
 
 **Records what each agent read, then tells that agent which of its peers' changes actually
-invalidate it, with the reason, before it acts.**
+invalidate it, with the reason, the moment it acts on them.**
 
 [![ci](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml/badge.svg)](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml)
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -83,6 +83,11 @@ flowchart TD
   Q -->|changed| C["classify and explain<br/>HIGH · MEDIUM · suppressed"]
   C --> S["sincelast diff · sincelast check<br/>exit 2 needs attention · exit 3 could not see"]
 ```
+
+The note does not stop the write. Claude Code runs the hook first and hands the note to the
+agent together with the result of that tool call, so the agent corrects itself right after,
+and a commit that needed no permission has already been made. To look before anything
+happens, run `sincelast check`, for example in a pre-commit hook.
 
 Every comparable system puts itself in the **write** path: agents obtain and commit state
 through its API. `sincelast` watches the **read** path, through hooks the provider already
