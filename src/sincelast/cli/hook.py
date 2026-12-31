@@ -13,9 +13,11 @@ path, enforced with a watchdog rather than trusted: the work runs on a daemon th
 main thread emits only if that thread finished inside the budget. A hook that hangs is worse
 than a hook that says nothing, because the agent waits for it.
 
-**Default to allow.** This is an observer, not a gate. ``permissionDecision`` is always
-``"allow"`` and the warning travels in ``additionalContext``. Denying an action on evidence
-this indirect would be the fastest possible way to get the tool uninstalled.
+**Take no part in the permission decision.** This is an observer, not a gate. The warning
+travels in ``additionalContext`` and ``permissionDecision`` is never sent. ``"allow"`` is not
+the neutral answer it looks like: Claude Code reads it as an approval and skips the question
+it would have asked the user, so a warning would wave through the very command it is about.
+Denying on evidence this indirect would be the fastest way to get the tool uninstalled.
 
 **Emit well-formed output or none at all.** A bare ``{"permissionDecision": "deny"}`` with
 no ``hookSpecificOutput`` wrapper silently no-ops -- reported in anthropics/claude-code#76727
@@ -64,7 +66,6 @@ __all__ = [
 ]
 
 HOOK_EVENT_PRETOOLUSE = "PreToolUse"
-PERMISSION_ALLOW = "allow"
 
 
 def _classifier() -> tuple[frozenset[str], frozenset[str], Any] | None:
@@ -270,7 +271,6 @@ def injection_json(context: str) -> str:
         {
             "hookSpecificOutput": {
                 "hookEventName": HOOK_EVENT_PRETOOLUSE,
-                "permissionDecision": PERMISSION_ALLOW,
                 "additionalContext": context,
             }
         },

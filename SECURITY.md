@@ -32,8 +32,9 @@ so the claim above is auditable rather than a promise.
 - Never sends anything anywhere. No network, no telemetry, no account, no update check.
 - Never blocks an agent on its own failure. A hook that cannot reach the store exits 0
   silently. A crashed coherence tool must not stop work.
-- Never denies by default. It warns through `additionalContext`; `permissionDecision` defaults
-  to `allow`. It is an observer.
+- Never denies by default. It warns through `additionalContext` and sends no
+  `permissionDecision`, so Claude Code asks you for permission exactly as it would without
+  it. It is an observer.
 
 ## Secrets
 

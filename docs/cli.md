@@ -201,7 +201,7 @@ The hook entry point reads a payload on stdin and, at `PreToolUse` on a conseque
 emits exactly one line:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","additionalContext":"..."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}
 ```
 
 Four rules it never breaks:
@@ -209,8 +209,9 @@ Four rules it never breaks:
 - **It never blocks the agent.** Any internal failure exits `0` with no output.
 - **It never exceeds `Config.timeout_s`** (2 s by default). The work runs on a watchdog
   thread and an overrunning one is abandoned with its output discarded.
-- **`permissionDecision` is always `allow`.** This is an observer, not a gate; the warning
-  travels in `additionalContext`.
+- **It takes no permission decision.** This is an observer, not a gate; the warning travels
+  in `additionalContext` and `permissionDecision` is never sent. Sending `allow` would make
+  Claude Code skip the question it would otherwise ask you before that command.
 - **Output is well formed or absent.** A bare `{"permissionDecision": ...}` without the
   `hookSpecificOutput` wrapper silently no-ops
   ([anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727)),

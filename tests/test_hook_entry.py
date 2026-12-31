@@ -64,15 +64,16 @@ def test_emits_the_documented_wrapper(monkeypatch: pytest.MonkeyPatch, quiet_sto
     assert set(emitted) == {"hookSpecificOutput"}
     inner = emitted["hookSpecificOutput"]
     assert inner["hookEventName"] == "PreToolUse"
-    assert inner["permissionDecision"] == "allow"
+    assert set(inner) == {"hookEventName", "additionalContext"}
     assert isinstance(inner["additionalContext"], str)
 
 
-def test_defaults_to_allow_even_at_critical(
+def test_takes_no_permission_decision_even_at_critical(
     monkeypatch: pytest.MonkeyPatch, quiet_store: None
 ) -> None:
     """This is an observer, not a gate. Denying on evidence this indirect is the fastest
-    way to get the tool uninstalled."""
+    way to get the tool uninstalled, and "allow" is no better: Claude Code takes it as an
+    approval and skips its own question, for exactly the command the warning is about."""
     from sincelast.cli import hook
 
     monkeypatch.setattr(
@@ -86,8 +87,8 @@ def test_defaults_to_allow_even_at_critical(
     out = io.StringIO()
     _run(CLAUDE_EDIT_PAYLOAD, out)
     inner = json.loads(out.getvalue())["hookSpecificOutput"]
-    assert inner["permissionDecision"] == "allow"
-    assert "deny" not in out.getvalue()
+    assert inner["additionalContext"]
+    assert "permissionDecision" not in out.getvalue()
 
 
 def test_additional_context_stays_short(monkeypatch: pytest.MonkeyPatch, quiet_store: None) -> None:
@@ -132,7 +133,7 @@ def test_injection_json_is_built_from_constants() -> None:
 
     parsed = json.loads(hook.injection_json('pretend "payload" \n injection'))
     assert parsed["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert parsed["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert set(parsed["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
 
 
 # ------------------------------------------------------------------ silence
@@ -202,7 +203,7 @@ def test_a_corrupt_store_exits_zero_and_says_it_could_not_look(
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
 
     inner = json.loads(out.getvalue())["hookSpecificOutput"]
-    assert inner["permissionDecision"] == "allow", "still never blocks"
+    assert "permissionDecision" not in inner, "still never blocks, and never approves"
     assert "could NOT verify" in inner["additionalContext"]
     assert "DatabaseError" in inner["additionalContext"]
 
@@ -218,7 +219,7 @@ def test_an_exception_anywhere_still_exits_zero(
     monkeypatch.setattr(hook, "compute_check", explode)
     out = io.StringIO()
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
-    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "permissionDecision" not in json.loads(out.getvalue())["hookSpecificOutput"]
 
 
 def test_a_closed_stdout_is_not_the_agents_problem(

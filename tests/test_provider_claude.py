@@ -160,11 +160,11 @@ def test_the_settings_fragment_groups_entries_by_event(config: Config) -> None:
 # --------------------------------------------------------------- injection
 
 
-def test_pre_tool_use_can_inject_context_and_defaults_to_allowing() -> None:
+def test_pre_tool_use_can_inject_context_and_decides_nothing_by_default() -> None:
     out = pre_tool_use_output(additional_context="src/auth.ts changed under you")
     specific = out["hookSpecificOutput"]
     assert specific["hookEventName"] == "PreToolUse"
-    assert specific["permissionDecision"] == "allow"
+    assert "permissionDecision" not in specific, "allow would skip the user's own question"
     assert specific["additionalContext"] == "src/auth.ts changed under you"
 
 

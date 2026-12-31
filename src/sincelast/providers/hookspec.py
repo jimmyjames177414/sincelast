@@ -183,7 +183,7 @@ def pre_tool_use_output(
     *,
     additional_context: str | None = None,
     system_message: str | None = None,
-    permission_decision: str = "allow",
+    permission_decision: str | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
     """Build the stdout envelope that injects context at ``PreToolUse``.
@@ -191,15 +191,15 @@ def pre_tool_use_output(
     This is the whole delivery mechanism: it reaches an agent that was launched normally,
     with no wrapper and no cooperation. ``PostToolUse`` cannot do this, so it captures only.
 
-    The default decision is ``allow``. sincelast reports; it does not block. A tool that
+    By default no decision is sent. sincelast reports; it does not block, and it does not
+    approve either: ``allow`` makes Claude Code skip its own permission question. A tool that
     denies an edit on a heuristic would be a coordinator, which is the thing this is not.
     """
-    if permission_decision not in {"allow", "deny", "request_permission"}:
+    if permission_decision is not None and permission_decision not in {"allow", "deny", "request_permission"}:
         raise ContractError(f"unknown permissionDecision {permission_decision!r}")
-    specific: dict[str, Any] = {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": permission_decision,
-    }
+    specific: dict[str, Any] = {"hookEventName": "PreToolUse"}
+    if permission_decision:
+        specific["permissionDecision"] = permission_decision
     if reason:
         specific["permissionDecisionReason"] = reason
     if additional_context:
