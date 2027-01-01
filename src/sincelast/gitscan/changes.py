@@ -168,13 +168,17 @@ def _created_or_tests(
     )
 
     changes: list[Change] = []
-    for code, relative in _parse_porcelain_z(result.stdout):
+    for code, relative, moved_from in _parse_porcelain_z(result.stdout):
         resource = resource_from_relative(root, relative)
         if resource is None or resource.path in known:
             continue
-        if not _is_creation(code) and not any(is_test_for(key, resource.path) for key in known):
-            continue
         absolute = absolute_for(root, resource.path)
+        if not _is_creation(code) and not _is_test_for_any(known, resource):
+            # A test that was moved to another name is still the test that was there.
+            origin = resource_from_relative(root, moved_from) if moved_from else None
+            if origin is None or origin.path in known or not _is_test_for_any(known, origin):
+                continue
+            resource = origin
         revision = file_revision(absolute)
         if revision is None:
             continue  # no longer in the tree
@@ -198,14 +202,18 @@ def _is_creation(code: str) -> bool:
     return code == "??" or code.startswith("A")
 
 
-def _parse_porcelain_z(data: bytes) -> list[tuple[str, str]]:
-    """``XY<space>path`` records, NUL-separated.
+def _is_test_for_any(known: dict[str, Revision], resource: Resource) -> bool:
+    return any(is_test_for(key, resource.path) for key in known)
+
+
+def _parse_porcelain_z(data: bytes) -> list[tuple[str, str, str | None]]:
+    """``XY<space>path`` records, NUL-separated, as ``(code, path, moved from)``.
 
     A rename or copy emits the original path as a second field. Rename detection is left
     on rather than disabled with ``--no-renames``, which git only grew in 2.18; consuming
     the extra field costs two lines and removes a version floor.
     """
-    records: list[tuple[str, str]] = []
+    records: list[tuple[str, str, str | None]] = []
     fields = data.split(b"\x00")
     index = 0
     while index < len(fields):
@@ -215,9 +223,12 @@ def _parse_porcelain_z(data: bytes) -> list[tuple[str, str]]:
             continue  # the trailing empty field after the final NUL
         code = field[:2].decode("ascii", errors="replace")
         path = field[3:].decode("utf-8", errors="surrogateescape")
-        if code[0] in "RC" or code[1] in "RC":
+        origin = None
+        if (code[0] in "RC" or code[1] in "RC") and index < len(fields):
+            if "R" in code:  # after a copy the original is still where it was
+                origin = fields[index].decode("utf-8", errors="surrogateescape")
             index += 1
-        records.append((code, path))
+        records.append((code, path, origin))
     return records
 
 

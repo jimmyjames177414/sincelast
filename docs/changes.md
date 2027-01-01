@@ -83,7 +83,8 @@ volume is how a warning becomes invisible.
 
 Two kinds of file are the exception: creations, because a file that did not exist cannot be
 in `known`, and a modified test of a file that is in `known` (by the naming convention in
-[relevance.md](relevance.md)), because what is expected of that file has moved. A test that was changed and already committed shows up as the base moving, not here. Both are measured against HEAD rather than against the agent's start, so `Change.at` carries the
+[relevance.md](relevance.md)), because what is expected of that file has moved. That holds when
+the test was moved to another name as well. A test that was changed and already committed shows up as the base moving, not here. Both are measured against HEAD rather than against the agent's start, so `Change.at` carries the
 file's **mtime** and a caller that knows when its agent started can discard the ones that
 predate it. At most `_MAX_CREATED` (500) are returned.
 

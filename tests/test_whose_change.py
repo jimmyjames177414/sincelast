@@ -321,3 +321,23 @@ def test_a_write_recorded_without_what_was_there_before_it_is_not_excused(
     monkeypatch.setattr(claude, "_content_before", lambda *_: {}, raising=False)
     shop.write("A", "mine")
     assert shop.found()[0] == main_module.EXIT_ATTENTION
+
+
+# ------------------------------------------------------------------ tests of a file that was read
+
+
+def test_a_changed_test_that_was_then_moved_is_still_reported(shop: Shop) -> None:
+    shop.script("".join(f"line {n}\n" for n in range(50)), TEST)
+    _git(shop.root, "add", "-A")
+    _git(shop.root, "commit", "-qm", "tests")
+    shop.read("A")
+    shop.script("".join(f"line {n}\n" for n in range(51)), TEST)
+    later = os.stat(shop.root / TEST).st_mtime + 5
+    os.utime(shop.root / TEST, (later, later))
+    _git(shop.root, "add", "-A")
+    assert [f["relevance"] for f in shop.found()[1]] == ["MEDIUM"]
+
+    _git(shop.root, "mv", TEST, "tests/moved.test.ts")
+    code, found = shop.found()
+    assert code == main_module.EXIT_ATTENTION
+    assert [f["change"]["resource"]["path"] for f in found] == [TEST]
