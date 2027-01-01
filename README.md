@@ -122,8 +122,16 @@ already running."
 - **`UNVERIFIED` is not a pass.** A check that could not see exits `3`, never `0`. A
   `sincelast check` in a pre-commit hook fails when it is blind. Otherwise the one situation
   you installed it for, hooks silently not firing, would look identical to all-clear. The same
-  goes for an agent that opened its files with `cat`: only the `Read`, `Grep` and `Glob` tools
-  are tracked, so `check` says what it did not see and exits `3`.
+  goes for an agent that opened files of the repository with `cat`: only the `Read`, `Grep` and
+  `Glob` tools are tracked, so `check` says what it did not see and exits `3`. With an agent
+  that likes the shell you will see that often.
+- **A read counts for two hours.** When no agent has read or written anything here for that
+  long, `check` says `NOTHING TO COMPARE` and exits `0`, so your own commit the next day goes
+  through. When an agent is still at work and a file it read before that has changed since,
+  `check` names the file and exits `3`.
+- **An agent's own edit is left out only when it is proven.** The file must have held what that
+  agent last read or wrote just before the edit. Writing over a change it never read is
+  reported until it reads the file again, and so are its changes through the shell.
 - `doctor` proves hooks fire by observing a real event, not by reading config text, because
   hook failure is silent in at least four ways, all verified on a real machine.
 - **v0.1 tracks whole files**, and says so in every invalidation it raises. Symbol-level
@@ -149,6 +157,9 @@ uv tool install git+https://github.com/jimmyjames177414/sincelast
 sincelast install
 sincelast doctor
 ```
+
+After an update, run `sincelast install` again and replace the old entries in your settings.
+`doctor` says so when they do not cover what the new version needs.
 
 `uvx` is enough to look at the demo, not for this: the hooks call `sincelast`, so the command
 has to stay on your `PATH`.

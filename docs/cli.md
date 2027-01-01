@@ -32,7 +32,7 @@ additionally takes `--task TEXT`.
 
 | Code | Meaning |
 |---|---|
-| `0` | Coherent |
+| `0` | Coherent, or nothing to compare |
 | `1` | Usage error, or a write that did not land |
 | `2` | Invalidations or conflicts need attention |
 | `3` | Could not verify -- the check ran degraded |
@@ -156,9 +156,18 @@ recently active one, because an agent with no reads has no dependencies and answ
 produces a confident `COHERENT` that means only "this agent never looked at anything".
 
 Reads are seen only through the `Read`, `Grep` and `Glob` tools. When the agent has no
-recorded read at all, or also opened files in the shell (`cat`, `head`, `sed -n` and the
-like), `check` and `diff` say so as a `degraded` reason and exit `3` instead of `0`. Reads
-through other programs, a script that prints a file for example, are not noticed.
+recorded read at all, or also opened files of the repository in the shell (`cat`, `head`,
+`sed -n` and the like), `check` and `diff` say so as a `degraded` reason and exit `3` instead
+of `0`. A file that plainly lies outside the repository does not count. Reads through other
+programs (`grep`, `git show`, `xargs cat`, a script that prints a file) are not noticed.
+
+A read counts for two hours (`dependency_ttl_s`). When no agent here has a younger one:
+
+| The agent | Answer |
+|---|---|
+| did nothing in those two hours | `NOTHING TO COMPARE`, exit `0`. `--json` has it under `notes` |
+| is at work, and the files it read earlier are unchanged | the same |
+| is at work, and one of those files has changed | `UNVERIFIED`, exit `3`, with the file's name |
 
 When more than one agent has live reads, the choice is named as a `degraded` reason. Pass
 `--agent <provider:session:agent>` to answer for a different one; `sincelast status` lists
@@ -181,7 +190,7 @@ the keys.
       {"matcher": "Bash|Edit|MultiEdit|NotebookEdit|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
     "PostToolUse": [
-      {"matcher": "Edit|Glob|Grep|Read|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+      {"matcher": "Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
     "Stop": [
       {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
@@ -195,6 +204,9 @@ the keys.
 
 No matcher is `*`: one configured that way produced nothing across hundreds of tool calls in
 a live session while others in the same file fired normally.
+
+After an update, paste the block again in place of the old entries: `doctor` reports
+`OUT OF DATE` when the installed hooks miss a tool that this version needs to see.
 
 Then run `sincelast doctor`, which proves the hooks fire by observing a real event rather
 than by reading the text you just pasted. Hook failure is silent in at least four ways -- an
