@@ -196,6 +196,11 @@ def written_over_then_the_read_version_is_back(s: Shop) -> None:
     s.script(before)
 
 
+def written_again_after_the_read_version_is_back(s: Shop) -> None:
+    written_over_then_the_read_version_is_back(s)
+    s.write("A", "mine again")
+
+
 def changed_while_the_user_was_asked(s: Shop) -> None:
     s.read("A")
     s.write("A", "mine", meanwhile="peer")
@@ -259,6 +264,7 @@ def replaced_by_a_file_with_an_old_date(s: Shop) -> None:
         written_over_unread,
         written_over_twice,
         written_over_then_the_read_version_is_back,
+        written_again_after_the_read_version_is_back,
         changed_while_the_user_was_asked,
         own_older_version_put_back_after_a_read,
         own_older_version_put_back,
