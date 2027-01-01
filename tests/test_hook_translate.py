@@ -335,8 +335,48 @@ def test_prompt_text_is_redacted_too(config: Config) -> None:
         ("pytest -q | tail -5", None),
         ("cat > notes.md <<EOF\nhi\nEOF", None),
         ("cat <<EOF\nhi\nEOF", None),
+        ("/bin/cat src/auth.ts", "cat"),
+        ("sudo cat src/auth.ts", "cat"),
+        ("LC_ALL=C cat src/auth.ts", "cat"),
+        ("for f in src/*.ts; do cat $f; done", "cat"),
+        ('for f in src/*.ts\ndo\n  cat "$f"\ndone', "cat"),
+        ("if test -f a.py; then head -n 5 a.py; fi", "head"),
+        ("cat < src/auth.ts", "cat"),
+        ("head -n 5 <src/auth.ts 2>/dev/null", "head"),
+        ("cat src/auth.ts 2>&1", "cat"),
+        ("cat src/*.ts", "cat"),
+        ("sed -ne 1,5p src/auth.ts", "sed"),
+        ("sed -E 's/;/|/' src/auth.ts", "sed"),
+        ("awk -F, '{print $1}' a.csv", "awk"),
+        ("cat /tmp/o src/auth.ts", "cat"),
+        ("cd /tmp && cat /repo/src/auth.ts", "cat"),
+        ('cd "$DIR" && cat a.py', "cat"),
+        ("(cd /tmp; ls) && cat a.py", "cat"),
+        # written, not read
         ("sed -i s/a/b/ src/auth.ts", None),
+        ("sed -E -i s/a/b/ src/auth.ts", None),
+        ("sed -Ei.bak s/a/b/ src/auth.ts", None),
+        ("sed -n -i 1,5p src/auth.ts", None),
+        ("sed --in-place s/a/b/ src/auth.ts", None),
+        ("awk -i inplace '{print}' src/auth.ts", None),
+        ("cat a.py > b.py", None),
+        # nothing was given to read, or it cannot be told
+        ("echo x | sed s/a/b/", None),
+        ("git log | head -n 5", None),
+        ("find . -name '*.py' | xargs cat", None),
+        ("git tag -a v1 -m 'a\nhead of the line\ncat b'", None),
+        ("git tag -a v1 -F - <<EOF\nhead of the line\nEOF", None),
+        ("git tag -a v1 -m \"$(cat <<'EOF'\nhead of the line, don't\nEOF\n)\"", None),
+        ("ls # ; cat a.py", None),
+        ("echo 'never closed; cat a.py", None),
         ("git log --oneline", None),
+        # outside the repository
+        ("tail -5 /tmp/o", None),
+        ("cat ~/.bashrc", None),
+        ("cat /tmp/*.log", None),
+        ("cat ../other/a.py", None),
+        ("cd /tmp && tail -5 o", None),
+        ("cat < /etc/hosts", None),
     ],
 )
 def test_a_shell_command_that_prints_a_file_leaves_a_note(
@@ -704,3 +744,23 @@ def test_a_cross_worktree_write_names_the_worktree_on_both(config: Config) -> No
     assert event.repo_root == path_key(WORKTREE)
     assert event.payload["resource"]["repo_root"] == path_key(WORKTREE)
     assert path_key(REPO) not in (event.repo_root, event.payload["resource"]["repo_root"])
+
+
+def test_a_shell_read_from_a_subfolder_may_reach_the_whole_repository(
+    config: Config, tmp_path: Path
+) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "web").mkdir()
+    base = {"session_id": "s", "cwd": str(tmp_path / "web"), "hook_event_name": "PreToolUse"}
+    for command, seen in (("cat ../a.py", ["cat"]), ("cat ../../a.py", [])):
+        call = {**base, "tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": command}}
+        events = translate_hook(config, enrich_payload(call))
+        assert [e.payload["detail"] for e in events] == seen
+
+
+def test_a_git_bash_path_is_read_as_a_windows_path() -> None:
+    from sincelast.providers.shellread import _from_git_bash
+
+    assert _from_git_bash("/c/shop/a.py") == "c:/shop/a.py"
+    assert _from_git_bash("/c") == "c:/"
+    assert _from_git_bash("/tmp/o") == "/tmp/o"

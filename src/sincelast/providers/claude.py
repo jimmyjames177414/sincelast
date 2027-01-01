@@ -41,6 +41,7 @@ from .hookspec import (
     parse_timestamp,
     redact_secrets,
 )
+from .shellread import shell_reader
 
 __all__ = [
     "PROVIDER",
@@ -113,16 +114,9 @@ _SHELL_ACTIONS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 )
 
 SHELL_READ = "shell_read"
-"""``action`` of the NOTE left when a shell command printed a file. It is not an observation:
+"""``action`` of the NOTE left when a shell command printed a file of the repository. It is not an observation:
 the command says neither which bytes were shown nor reliably which file, so it can only tell
 ``check`` that this agent knows things sincelast never saw."""
-
-# A reader at the start of a command, not one behind a pipe: `cat a.py` shows a file, while
-# `pytest | tail -5` shows the output of a program. `cat > f` and `cat <<EOF` write, and
-# `sed -i` prints nothing.
-_SHELL_READER = re.compile(
-    r"(?:^|&&|\|\||[;\n(])\s*(cat|bat|head|tail|less|more|nl|tac|sed|awk)(?!\s+-i)\s+(?![<>|&;])\S"
-)
 
 
 # --------------------------------------------------------------------------- identity
@@ -356,6 +350,9 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
         written = _first_path(tool_input, _READ_PATH_KEYS)
         if written is not None:
             enriched["content_before"] = _content_before(written)
+    cwd = payload.get("cwd")
+    if payload.get("tool_name") in SHELL_TOOLS and isinstance(cwd, str) and cwd.strip():
+        enriched["tree"] = discover_repo_root(cwd)
     return enriched
 
 
@@ -626,7 +623,9 @@ def _shell_events(
     if not root:
         return []
     events: list[Event] = []
-    reader = _SHELL_READER.search(command)
+    # Filed under the folder the agent is in, but the whole tree is what it may have read from.
+    tree = _opt_str(payload.get("tree")) or root
+    reader = shell_reader(command, _opt_str(payload.get("cwd")) or root, tree)
     if reader is not None:
         # The program's name only. The command itself adds nothing `check` can use.
         body = {
@@ -634,11 +633,11 @@ def _shell_events(
             "at": at.isoformat(),
             "tool_name": "Bash",
             "action": SHELL_READ,
-            "detail": reader.group(1),
+            "detail": reader,
             "tool_use_id": tool_use_id,
             "source": Source.HOOK.value,
         }
-        key = _key(EventKind.NOTE, tool_use_id, [agent.key, root, reader.group(1)], SHELL_READ)
+        key = _key(EventKind.NOTE, tool_use_id, [agent.key, root, reader], SHELL_READ)
         events.append(
             _event(
                 EventKind.NOTE,
