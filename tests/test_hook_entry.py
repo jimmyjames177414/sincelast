@@ -27,6 +27,7 @@ from conftest import (
     requires_git,
 )
 from sincelast.config import Config
+from sincelast.identity import path_key
 from sincelast.model import ActionKind, Relevance
 
 
@@ -64,15 +65,16 @@ def test_emits_the_documented_wrapper(monkeypatch: pytest.MonkeyPatch, quiet_sto
     assert set(emitted) == {"hookSpecificOutput"}
     inner = emitted["hookSpecificOutput"]
     assert inner["hookEventName"] == "PreToolUse"
-    assert inner["permissionDecision"] == "allow"
+    assert set(inner) == {"hookEventName", "additionalContext"}
     assert isinstance(inner["additionalContext"], str)
 
 
-def test_defaults_to_allow_even_at_critical(
+def test_takes_no_permission_decision_even_at_critical(
     monkeypatch: pytest.MonkeyPatch, quiet_store: None
 ) -> None:
     """This is an observer, not a gate. Denying on evidence this indirect is the fastest
-    way to get the tool uninstalled."""
+    way to get the tool uninstalled, and "allow" is no better: Claude Code takes it as an
+    approval and skips its own question, for exactly the command the warning is about."""
     from sincelast.cli import hook
 
     monkeypatch.setattr(
@@ -86,8 +88,8 @@ def test_defaults_to_allow_even_at_critical(
     out = io.StringIO()
     _run(CLAUDE_EDIT_PAYLOAD, out)
     inner = json.loads(out.getvalue())["hookSpecificOutput"]
-    assert inner["permissionDecision"] == "allow"
-    assert "deny" not in out.getvalue()
+    assert inner["additionalContext"]
+    assert "permissionDecision" not in out.getvalue()
 
 
 def test_additional_context_stays_short(monkeypatch: pytest.MonkeyPatch, quiet_store: None) -> None:
@@ -132,7 +134,7 @@ def test_injection_json_is_built_from_constants() -> None:
 
     parsed = json.loads(hook.injection_json('pretend "payload" \n injection'))
     assert parsed["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert parsed["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert set(parsed["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
 
 
 # ------------------------------------------------------------------ silence
@@ -202,7 +204,7 @@ def test_a_corrupt_store_exits_zero_and_says_it_could_not_look(
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
 
     inner = json.loads(out.getvalue())["hookSpecificOutput"]
-    assert inner["permissionDecision"] == "allow", "still never blocks"
+    assert "permissionDecision" not in inner, "still never blocks, and never approves"
     assert "could NOT verify" in inner["additionalContext"]
     assert "DatabaseError" in inner["additionalContext"]
 
@@ -218,7 +220,7 @@ def test_an_exception_anywhere_still_exits_zero(
     monkeypatch.setattr(hook, "compute_check", explode)
     out = io.StringIO()
     assert _run(CLAUDE_EDIT_PAYLOAD, out) == 0
-    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "permissionDecision" not in json.loads(out.getvalue())["hookSpecificOutput"]
 
 
 def test_a_closed_stdout_is_not_the_agents_problem(
@@ -504,7 +506,7 @@ def test_evidence_is_filed_under_the_same_key_doctor_asks_about(
     nested = git_repo / "src"
     payload = {**CLAUDE_READ_PAYLOAD, "cwd": str(nested)}
 
-    assert hook.project_dir_for(payload) == str(git_repo)
+    assert hook.project_dir_for(payload) == path_key(str(git_repo))
     _run(payload, io.StringIO())
     assert install.read_evidence(Config(), str(git_repo)) is not None
 
@@ -533,7 +535,7 @@ def test_the_base_commit_is_stamped_on_capture(
     store = core.open_store(Config())
     try:
         observations = store.observations(
-            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+            "claude:sess-claude-1:-", repo_root=path_key(str(git_repo)), since_s=7200
         )
     finally:
         store.close()
@@ -578,23 +580,27 @@ def test_the_base_is_not_stamped_at_pre_tool_use(
 
 
 def test_only_the_newest_read_of_a_resource_is_used() -> None:
-    """The store returns two rows when a resource was read at two revisions -- the later read
-    is the Refresh. Classifying against the superseded one reports a staleness the agent has
-    already resolved: a false alarm at full severity."""
+    """A later read is the Refresh. Classifying against the superseded one reports a staleness
+    the agent has already resolved: a false alarm at full severity. The newest counts even when
+    the hooks of parallel calls were stored in the wrong order."""
     from datetime import timedelta
 
-    from conftest import T0, make_observation, make_resource, make_revision
-    from sincelast.cli import hook
+    from conftest import REPO, T0, make_event, make_observation, make_resource, make_revision
+    from sincelast.core.state import project_knowledge
+    from sincelast.events import EventKind
 
     old = make_observation(revision=make_revision("v1"), at=T0)
     new = make_observation(revision=make_revision("v2"), at=T0 + timedelta(minutes=5))
     other = make_observation(resource=make_resource("src/cache.ts"), at=T0)
 
     for order in ([old, new, other], [new, old, other], [other, new, old]):
-        collapsed = hook.latest_observations(order)
-        assert len(collapsed) == 2
-        by_path = {o.resource.path: o for o in collapsed}
-        assert by_path["src/auth.ts"].revision == make_revision("v2")
+        events = [
+            make_event(EventKind.OBSERVE, payload=o.to_json(), idempotency_key=str(n))
+            for n, o in enumerate(order)
+        ]
+        known = project_knowledge(events, old.agent.key, REPO)
+        assert len(known) == 2
+        assert known["src/auth.ts"].observation.revision == make_revision("v2")
 
 
 def test_a_collision_between_two_other_agents_is_not_reported() -> None:
@@ -810,7 +816,7 @@ def test_a_read_is_captured_end_to_end(
         if not events:
             pytest.skip("the provider layer is not translating reads yet")
         observations = store.observations(
-            "claude:sess-claude-1:-", repo_root=str(git_repo), since_s=7200
+            "claude:sess-claude-1:-", repo_root=path_key(str(git_repo)), since_s=7200
         )
     finally:
         store.close()

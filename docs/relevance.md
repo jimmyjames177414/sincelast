@@ -126,7 +126,8 @@ tuned for.
 Two or more **live** write intents from **different agents** on one resource produce a single
 `WRITE_COLLISION`. Expired intents do not count; that is scenario S5, the dead claimant: an
 agent declares an intent and its terminal is closed, and without expiry that intent blocks a
-live agent forever.
+live agent forever. An intent whose own write has landed is over as well: from then on it is a
+change to be read, not a write to wait for.
 
 **A parent and its own subagent are one claimant.** Collisions compare on
 `provider:session_id` and deliberately ignore `agent_id`, which is the opposite of the

@@ -4,13 +4,17 @@
 # sincelast
 
 **Records what each agent read, then tells that agent which of its peers' changes actually
-invalidate it, with the reason, before it acts.**
+invalidate it, with the reason, the moment it acts on them.**
 
 [![ci](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml/badge.svg)](https://github.com/jimmyjames177414/sincelast/actions/workflows/ci.yml)
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
 </div>
+
+https://github.com/user-attachments/assets/04ac0b9e-ea50-4689-9dda-03c0761af985
+
+<p align="center"><sub>76 seconds: Claude reads a price list, a script changes it to cents, and <code>sincelast</code> tells Claude in time to turn a $5000.00 checkout back into $50.00. Recorded with Claude Code (Haiku); the voices are computer-made.</sub></p>
 
 One asymmetry makes this possible, and it is the whole architecture:
 
@@ -29,11 +33,11 @@ uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast --demo 
 WHAT CHANGED SINCE YOU LAST ACTED
 
   HIGH    src/auth.ts
-          you read this at 66c88a1; it is now 66ffb19 (changed by codex/payments)
+          you read this at 66c88a1; it is now 66ffb19 (changed by claude/payments)
   HIGH    src/config.ts
           you read this at d5990c0; it is now c3e4a30 (author unknown)
   MEDIUM  tests/auth.test.ts
-          a test covering a file you read changed: you read src/auth.ts and codex/payments
+          a test covering a file you read changed: you read src/auth.ts and claude/payments
           changed tests/auth.test.ts
 
   28 peer events suppressed as irrelevant
@@ -44,9 +48,12 @@ WHAT CHANGED SINCE YOU LAST ACTED
 ```
 
 `--demo` renders a bundled synthetic fixture and says so in a header the block above elides.
+A writer is named only when it is a Claude Code session with these hooks on. A change by
+Codex, a script or a person is reported all the same, as made by "an unattributed writer".
 The line that matters most is `28 peer events suppressed as irrelevant`. Peers touch hundreds
 of files an agent does not care about, and deciding which ones matter to *this* agent's active
-work is the actual product.
+work is the actual product. In a live run the number counts new files; changes to existing
+files the agent never read are left out before the count.
 
 ## The gap this sits in
 
@@ -81,6 +88,11 @@ flowchart TD
   C --> S["sincelast diff · sincelast check<br/>exit 2 needs attention · exit 3 could not see"]
 ```
 
+The note does not stop the write. Claude Code runs the hook first and hands the note to the
+agent together with the result of that tool call, so the agent corrects itself right after,
+and a commit that needed no permission has already been made. To look before anything
+happens, run `sincelast check`, for example in a pre-commit hook.
+
 Every comparable system puts itself in the **write** path: agents obtain and commit state
 through its API. `sincelast` watches the **read** path, through hooks the provider already
 ships, and the shared state is your real git working tree, not an artifact store the agents
@@ -113,7 +125,18 @@ already running."
   agent to ignore every warning after it.
 - **`UNVERIFIED` is not a pass.** A check that could not see exits `3`, never `0`. A
   `sincelast check` in a pre-commit hook fails when it is blind. Otherwise the one situation
-  you installed it for, hooks silently not firing, would look identical to all-clear.
+  you installed it for, hooks silently not firing, would look identical to all-clear. The same
+  goes for an agent that opened files of the repository with `cat`: only the `Read`, `Grep` and
+  `Glob` tools are tracked, so `check` says what it did not see and exits `3`. With an agent
+  that likes the shell you will see that often.
+- **A read counts for two hours.** When no agent has read or written anything here for that
+  long, `check` says `NOTHING TO COMPARE` and exits `0`, so your own commit the next day goes
+  through. Hooks that stopped firing since would look the same; `doctor` tells them apart.
+  When an agent is still at work and a file it read before that has changed since, `check`
+  names the file and exits `3`.
+- **An agent's own edit is left out only when it is proven.** The file must have held what that
+  agent last read or wrote just before the edit. Writing over a change it never read is
+  reported until it reads the file again, and so are its changes through the shell.
 - `doctor` proves hooks fire by observing a real event, not by reading config text, because
   hook failure is silent in at least four ways, all verified on a real machine.
 - **v0.1 tracks whole files**, and says so in every invalidation it raises. Symbol-level
@@ -128,17 +151,23 @@ already running."
 | Gemini / Copilot / OpenCode | ❌ | ✅ via git |
 
 `sincelast` can tell Claude that Codex changed something, and can never warn Codex that Claude
-did. That is a headline limitation. Every run subject to it prints a `DEGRADED` block saying
-so.
+did, nor name Codex as the one who did it. That is a headline limitation.
 
 ## Install
 
-Nothing here is published to a package index. Run it straight from git:
+Nothing here is published to a package index. Install it straight from git:
 
 ```bash
-uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast install
-uvx --from "git+https://github.com/jimmyjames177414/sincelast" sincelast doctor
+uv tool install git+https://github.com/jimmyjames177414/sincelast
+sincelast install
+sincelast doctor
 ```
+
+After an update, run `sincelast install` again and replace the old entries in your settings.
+`doctor` says so when they do not cover what the new version needs.
+
+`uvx` is enough to look at the demo, not for this: the hooks call `sincelast`, so the command
+has to stay on your `PATH`.
 
 Python 3.10+, zero required dependencies. The store is stdlib `sqlite3` under
 `$XDG_STATE_HOME/sincelast` (`LOCALAPPDATA` on Windows), created `0700`. `sincelast reset`
@@ -166,7 +195,7 @@ sincelast export --format rollcall
 
 | Exit code | Meaning |
 |---:|---|
-| `0` | Nothing you read has changed underneath you |
+| `0` | Nothing you read has changed underneath you, or `NOTHING TO COMPARE` |
 | `2` | Findings: something you read has changed and it matters |
 | `3` | `UNVERIFIED`. The check could not see, so it refuses to report all-clear |
 

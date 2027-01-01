@@ -20,6 +20,7 @@ clock. The one exception is documented on ``_at_of``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ from typing import Any
 from ..config import Config
 from ..events import Event, EventKind
 from ..identity import AgentIdentity, content_revision, path_key, resource_key
-from ..model import ObservationKind, Source
+from ..model import ABSENT, ObservationKind, Source
 from .hookspec import (
     READ_TOOLS,
     SHELL_TOOLS,
@@ -40,6 +41,7 @@ from .hookspec import (
     parse_timestamp,
     redact_secrets,
 )
+from .shellread import shell_reader
 
 __all__ = [
     "PROVIDER",
@@ -53,10 +55,9 @@ __all__ = [
 PROVIDER = "claude"
 
 SEARCH_TOOLS = ("Grep", "Glob")
-POST_WRITE_TOOLS = ("Edit", "Write")
-"""Tools whose ``PostToolUse`` is translated to a CHANGE. Narrower than ``WRITE_TOOLS`` on
-purpose: git is authoritative for changes, so a missed hook-side CHANGE costs attribution,
-not detection. Widening this is a decision for the principal, not for this layer."""
+POST_WRITE_TOOLS = WRITE_TOOLS
+"""Tools whose ``PostToolUse`` is translated to a CHANGE. All of them: git is authoritative for
+changes, but only this event can tell an agent's own write from a peer's."""
 
 MAX_HASH_BYTES = 32 * 1024 * 1024
 """A file larger than this is not hashed. Source files are kilobytes; stalling a hook on a
@@ -67,7 +68,7 @@ MAX_SEARCH_RESOURCES = 50
 """A Grep can match hundreds of files. Reads dominate volume by orders of magnitude and a
 search is the weakest evidence there is, so the tail is counted rather than stored."""
 
-_ROOT_KEYS = ("repo_roots", "repo_root", "cwd")
+_ROOT_KEYS = ("repo_roots", "repo_root")
 _READ_PATH_KEYS = ("file_path", "notebook_path", "filePath", "notebookPath")
 _SEARCH_SCOPE_KEYS = ("path", "search_path", "directory")
 _TIME_KEYS = ("timestamp", "at", "time", "event_time")
@@ -111,6 +112,11 @@ _SHELL_ACTIONS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         re.compile(r"(?i)(?<![\w-])(?:rm\s+-[a-z]*[rf][a-z]*\s|git\s+clean\s+-[a-z]*[fd])"),
     ),
 )
+
+SHELL_READ = "shell_read"
+"""``action`` of the NOTE left when a shell command printed a file of the repository. It is not an observation:
+the command says neither which bytes were shown nor reliably which file, so it can only tell
+``check`` that this agent knows things sincelast never saw."""
 
 
 # --------------------------------------------------------------------------- identity
@@ -184,8 +190,8 @@ def _at_of(payload: dict[str, Any], now: datetime | None) -> datetime | None:
 def _candidate_roots(payload: dict[str, Any]) -> list[str]:
     """Every root this payload lets us know about, most specific first.
 
-    ``cwd`` is in the list, and that is the whole of its authority: it is a candidate that
-    can *contain* a target, never a key a target is filed under.
+    ``cwd`` is in the list only while no known root holds it. An agent that works in a
+    subfolder is in the same repository as its peers, and its files go by the same names.
     """
     roots: list[str] = []
     for key in _ROOT_KEYS:
@@ -195,6 +201,9 @@ def _candidate_roots(payload: dict[str, Any]) -> list[str]:
                 roots.append(value)
         elif isinstance(value, (list, tuple)):
             roots.extend(item for item in value if isinstance(item, str) and item.strip())
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip() and not _inside(cwd, roots):
+        roots.append(cwd)
     seen: set[str] = set()
     unique: list[str] = []
     for root in roots:
@@ -204,6 +213,10 @@ def _candidate_roots(payload: dict[str, Any]) -> list[str]:
         seen.add(canonical)
         unique.append(root)
     return sorted(unique, key=lambda r: len(path_key(r)), reverse=True)
+
+
+def _inside(path: str, roots: list[str]) -> bool:
+    return any(resource_key(root, path) is not None for root in roots)
 
 
 def _resolve(payload: dict[str, Any], absolute_path: str) -> tuple[str, str] | None:
@@ -263,6 +276,11 @@ def revision_of(absolute_path: str) -> dict[str, str] | None:
     Never a commit sha: the stale-context problem lives almost entirely in the working tree,
     and a dirty tree has no commit that describes it.
     """
+    data = _read_bytes(absolute_path)
+    return None if data is None else {"value": content_revision(data), "kind": "content"}
+
+
+def _read_bytes(absolute_path: str) -> bytes | None:
     try:
         if os.path.getsize(absolute_path) > MAX_HASH_BYTES:
             return None
@@ -270,9 +288,33 @@ def revision_of(absolute_path: str) -> dict[str, str] | None:
             data = handle.read(MAX_HASH_BYTES + 1)
     except OSError:
         return None
-    if len(data) > MAX_HASH_BYTES:
-        return None
-    return {"value": content_revision(data), "kind": "content"}
+    return data if len(data) <= MAX_HASH_BYTES else None
+
+
+def _text_revision(text: str) -> str:
+    """Revision of a text as Claude Code reports it: plain line ends, no byte order mark."""
+    plain = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    return content_revision(plain.encode("utf-8", "surrogatepass"))
+
+
+def _content_before(absolute_path: str) -> dict[str, Any]:
+    """What a write is about to replace: the ``before`` fields of its intent.
+
+    Empty when it cannot be read. "There is no file" is an answer and is recorded as one.
+    """
+    data = _read_bytes(absolute_path)
+    if data is None:
+        try:
+            os.stat(absolute_path)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"before": ABSENT.to_json()}
+        except OSError:
+            pass
+        return {}
+    found: dict[str, Any] = {"before": {"value": content_revision(data), "kind": "content"}}
+    with contextlib.suppress(UnicodeDecodeError):  # only a text can be compared with a text
+        found["before_text"] = _text_revision(data.decode("utf-8"))
+    return found
 
 
 def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any]:
@@ -292,15 +334,19 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
     enriched = dict(payload)
     enriched.setdefault("timestamp", (at or datetime.now(timezone.utc)).isoformat())
 
-    known = list(_candidate_roots(payload))
+    known = _candidate_roots(payload)
     tool_input = payload.get("tool_input")
     target = _first_path(tool_input, _READ_PATH_KEYS) or _first_path(tool_input, _SEARCH_SCOPE_KEYS)
-    for candidate in [c for c in (target, payload.get("cwd")) if isinstance(c, str) and c.strip()]:
-        if any(resource_key(root, candidate) is not None for root in known):
-            continue
-        root = discover_repo_root(candidate)
+    if target is not None and not _inside(target, known):
+        root = discover_repo_root(target)
         if root:
             known.append(root)
+    cwd = _opt_str(payload.get("cwd"))
+    home = discover_repo_root(cwd) if cwd else None
+    if cwd and home:  # the repository, not the folder in it where the agent happens to stand
+        known = [root for root in known if path_key(root) != path_key(cwd)]
+        if home not in map(path_key, known):
+            known.append(home)
     if known:
         enriched["repo_roots"] = known
 
@@ -311,6 +357,12 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
             revisions[candidate] = revision
     if revisions:
         enriched["revisions"] = revisions
+    if payload.get("hook_event_name") == "PreToolUse" and payload.get("tool_name") in WRITE_TOOLS:
+        written = _first_path(tool_input, _READ_PATH_KEYS)
+        if written is not None:
+            enriched["content_before"] = _content_before(written)
+    if payload.get("tool_name") in SHELL_TOOLS and cwd:
+        enriched["tree"] = home
     return enriched
 
 
@@ -539,15 +591,22 @@ def _write_events(
         body["source"] = Source.DECLARED.value
         body["ttl_s"] = config.write_intent_ttl_s
         body["note"] = f"{tool_name} declared at PreToolUse"
+        before = payload.get("content_before")
+        if isinstance(before, dict):
+            body.update(before)
     else:
         # `change` payloads are free-form; this follows Change.to_json() so a reader needs no
         # second shape. `before` is unknowable after the fact and `after` only exists when the
         # payload was enriched -- git supplies both authoritatively. What the hook adds that
-        # git cannot is `by`: which agent did it.
+        # git cannot is `by`, which agent did it, and `replaced_text`, what it did it to.
         body["source"] = Source.HOOK.value
         body["by"] = agent.to_json()
         body["before"] = None
         body["after"] = _revision_json(payload, target)
+        response = payload.get("tool_response")
+        replaced = response.get("originalFile") if isinstance(response, dict) else None
+        if isinstance(replaced, str):
+            body["replaced_text"] = _text_revision(replaced)
     return [
         _event(
             kind,
@@ -570,15 +629,42 @@ def _shell_events(
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str) or not command.strip():
         return []
-    classified = _shell_action(command)
-    if classified is None:
-        return []
-    action, detail = classified
     root = _event_root(payload)
     if not root:
         return []
+    events: list[Event] = []
+    # Filed under the folder the agent is in, but the whole tree is what it may have read from.
+    tree = _opt_str(payload.get("tree")) or root
+    reader = shell_reader(command, _opt_str(payload.get("cwd")) or root, tree)
+    if reader is not None:
+        # The program's name only. The command itself adds nothing `check` can use.
+        body = {
+            "agent": agent.to_json(),
+            "at": at.isoformat(),
+            "tool_name": "Bash",
+            "action": SHELL_READ,
+            "detail": reader,
+            "tool_use_id": tool_use_id,
+            "source": Source.HOOK.value,
+        }
+        key = _key(EventKind.NOTE, tool_use_id, [agent.key, root, reader], SHELL_READ)
+        events.append(
+            _event(
+                EventKind.NOTE,
+                at=at,
+                agent=agent,
+                repo_root=root,
+                payload=body,
+                idempotency_key=key,
+            )
+        )
+    classified = _shell_action(command)
+    if classified is None:
+        return events
+    action, detail = classified
     safe = redact_secrets(command)
     return [
+        *events,
         _event(
             EventKind.NOTE,
             at=at,
@@ -595,7 +681,7 @@ def _shell_events(
                 "source": Source.HOOK.value,
             },
             idempotency_key=_key(EventKind.NOTE, tool_use_id, [agent.key, root, safe, action]),
-        )
+        ),
     ]
 
 
@@ -795,7 +881,8 @@ def registrations(
     the user's own words and an opt-out that still runs the hook would be a lie.
     """
     command = hook_command(executable)
-    timeout = max(1, round(config.timeout_s))
+    # The provider's clock also counts the start of Python, so it gets more than our own budget.
+    timeout = max(1, round(config.timeout_s)) + 3
     default: list[HookRegistration] = [
         HookRegistration(
             event="SessionStart",
@@ -818,7 +905,10 @@ def registrations(
             command=command,
             matcher="|".join(sorted((*READ_TOOLS, *POST_WRITE_TOOLS))),
             timeout_s=timeout,
-            why="Read capture. The one signal that exists nowhere else. Cannot inject.",
+            why=(
+                "Read capture, the one signal that exists nowhere else, and which agent finished "
+                "which write. Cannot inject."
+            ),
         ),
         HookRegistration(
             event="Stop",

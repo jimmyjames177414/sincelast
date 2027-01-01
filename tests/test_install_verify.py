@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from sincelast.config import Config
-from sincelast.providers import install_plan, verify_hooks
+from sincelast.providers import hook_settings, install_plan, verify_hooks
 from sincelast.providers.install import (
     evidence_path,
     read_evidence,
@@ -30,6 +30,11 @@ from sincelast.providers.install import (
 
 HOOK = {"type": "command", "command": "sincelast hook", "timeout": 2}
 HOUR_AGO = time.time() - 3600
+TOOL_HOOKS = {
+    event: entries
+    for event, entries in hook_settings(Config())["hooks"].items()
+    if event in ("PreToolUse", "PostToolUse")
+}
 
 
 @pytest.fixture
@@ -60,10 +65,7 @@ def write_settings(path: Path, hooks: dict[str, Any], *, mtime: float | None = H
 def installed(project: Path, **kwargs: Any) -> Path:
     return write_settings(
         project / ".claude" / "settings.json",
-        {
-            "SessionStart": [{"hooks": [HOOK]}],
-            "PostToolUse": [{"matcher": "Read|Grep|Glob", "hooks": [HOOK]}],
-        },
+        {"SessionStart": [{"hooks": [HOOK]}], **TOOL_HOOKS},
         **kwargs,
     )
 
@@ -111,10 +113,7 @@ def test_the_plan_never_emits_a_wildcard_matcher(config: Config, project: Path) 
         assert '"matcher": "*"' not in line
         assert "'matcher': '*'" not in line
 
-    body = "\n".join(lines)
-    start = body.index("{")
-    fragment = json.loads(body[start : body.index("\n\n", start)])
-    for entries in fragment["hooks"].values():
+    for entries in hook_settings(config)["hooks"].values():
         for entry in entries:
             matcher = entry.get("matcher")
             assert matcher is None or ("*" not in matcher and matcher.split("|"))
@@ -195,25 +194,67 @@ def test_evidence_without_a_registration_is_a_regression(config: Config, project
     assert any("REGRESSED" in note for note in notes)
 
 
+# --------------------------------------------------------------- installed by an older version
+
+
+def test_hooks_of_an_older_version_are_not_called_well(config: Config, project: Path) -> None:
+    """They fire and they capture reads, and they never say who finished which write."""
+    write_settings(
+        project / ".claude" / "settings.json",
+        {
+            **TOOL_HOOKS,
+            "PostToolUse": [{"matcher": "Read|Grep|Glob|NotebookRead", "hooks": [HOOK]}],
+        },
+    )
+    record_hook_fired(config, str(project), "PreToolUse")
+    record_hook_fired(config, str(project), "PostToolUse", produced={"observe": 4})
+    ok, notes = verify_hooks(config, str(project))
+    text = "\n".join(notes)
+    assert ok is False
+    assert "OUT OF DATE" in text
+    assert "PostToolUse for Edit, MultiEdit, NotebookEdit, Write" in text
+    assert "sincelast install" in text
+
+
+def test_the_tools_may_be_spread_over_several_entries_and_files(
+    config: Config, project: Path
+) -> None:
+    (post,) = TOOL_HOOKS["PostToolUse"]
+    write_settings(
+        project / ".claude" / "settings.json",
+        {**TOOL_HOOKS, "PostToolUse": [{"matcher": "Read|Grep|Glob", "hooks": [HOOK]}]},
+    )
+    write_settings(
+        Path.home() / ".claude" / "settings.json",
+        {"PostToolUse": [{"matcher": "(Multi|Notebook)?Edit|Write", "hooks": post["hooks"]}]},
+    )
+    record_hook_fired(config, str(project), "PreToolUse")
+    record_hook_fired(config, str(project), "PostToolUse", produced={"observe": 4})
+    ok, notes = verify_hooks(config, str(project))
+    assert ok is True, notes
+
+
 # --------------------------------------------------------------- firing
 
 
 def test_an_observed_event_is_the_only_thing_that_proves_it(config: Config, project: Path) -> None:
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart")
     record_hook_fired(config, str(project), "PostToolUse")
     ok, notes = verify_hooks(config, str(project))
     text = "\n".join(notes)
     assert ok is True
-    assert "FIRING: 2 event(s)" in text
+    assert "FIRING: 3 event(s)" in text
     assert "PostToolUse=1" in text
 
 
 def test_a_user_scope_registration_counts(config: Config, project: Path) -> None:
     write_settings(
         Path.home() / ".claude" / "settings.json",
-        {"PostToolUse": [{"matcher": "Read|Grep|Glob", "hooks": [HOOK]}]},
+        TOOL_HOOKS,
     )
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "PostToolUse")
     ok, notes = verify_hooks(config, str(project))
     assert ok is True, notes
@@ -238,8 +279,9 @@ def test_a_wildcard_matcher_in_the_users_settings_is_called_out(
 ) -> None:
     write_settings(
         project / ".claude" / "settings.json",
-        {"PostToolUse": [{"matcher": "*", "hooks": [HOOK]}]},
+        {**TOOL_HOOKS, "PostToolUse": [{"matcher": "*", "hooks": [HOOK]}]},
     )
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "PostToolUse")
     ok, notes = verify_hooks(config, str(project))
     text = "\n".join(notes)
@@ -261,6 +303,23 @@ def test_evidence_accumulates_and_stays_readable(config: Config, project: Path) 
     assert evidence["events"] == {"PostToolUse": 3, "Stop": 1}
     assert evidence["first_seen"] <= evidence["last_seen"]
     assert not list(evidence_path(config, str(project)).parent.glob(".evidence-*"))
+
+
+def test_evidence_waits_for_another_process_that_has_it_open(
+    config: Config, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to replace a file that somebody is reading."""
+    real, refused = os.replace, [PermissionError(5, "Access is denied")] * 2
+
+    def replace(source: Any, target: Any) -> None:
+        if refused:
+            raise refused.pop()
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    record_hook_fired(config, str(project), "PostToolUse")
+    evidence = read_evidence(config, str(project))
+    assert evidence is not None and evidence["count"] == 1
 
 
 def test_evidence_is_keyed_per_project(config: Config, project: Path, tmp_path: Path) -> None:
@@ -299,6 +358,7 @@ def test_hooks_firing_while_no_read_is_captured_is_a_failure(config: Config, pro
     """The fifth silent failure. Every other check passes in this state, and the coherence
     check reports COHERENT because it has no dependencies to test."""
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart", produced={"session_start": 1})
     record_hook_fired(config, str(project), "PostToolUse", produced={})
     ok, notes = verify_hooks(config, str(project))
@@ -312,6 +372,7 @@ def test_reads_that_all_arrive_without_a_revision_are_a_failure(
     config: Config, project: Path
 ) -> None:
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart", produced={"session_start": 1})
     record_hook_fired(
         config, str(project), "PostToolUse", produced={"observe": 3, "observe_incomplete": 3}
@@ -325,6 +386,7 @@ def test_reads_that_all_arrive_without_a_revision_are_a_failure(
 
 def test_some_reads_without_a_revision_pass_with_a_warning(config: Config, project: Path) -> None:
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart", produced={"session_start": 1})
     record_hook_fired(
         config, str(project), "PostToolUse", produced={"observe": 10, "observe_incomplete": 2}
@@ -338,6 +400,7 @@ def test_some_reads_without_a_revision_pass_with_a_warning(config: Config, proje
 
 def test_captured_reads_report_cleanly(config: Config, project: Path) -> None:
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart", produced={"session_start": 1})
     record_hook_fired(config, str(project), "PostToolUse", produced={"observe": 4})
     ok, notes = verify_hooks(config, str(project))
@@ -351,6 +414,7 @@ def test_an_entry_point_that_reports_nothing_says_so_rather_than_passing_silentl
     """The current state of cli/hook.py. Reporting UNVERIFIED keeps doctor honest without
     failing a setup that may be working fine."""
     installed(project)
+    record_hook_fired(config, str(project), "PreToolUse")
     record_hook_fired(config, str(project), "SessionStart")
     record_hook_fired(config, str(project), "PostToolUse")
     ok, notes = verify_hooks(config, str(project))

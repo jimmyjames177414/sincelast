@@ -23,6 +23,7 @@ import enum
 import errno
 import importlib
 import os
+import sys
 from typing import Any
 
 DEFAULT_TOLERANCE_S = 1.0
@@ -113,8 +114,11 @@ def _probe_stdlib(pid: int, _create_time: float | None) -> Liveness:
     check has no way to tell -- so it returns ``DEAD`` or ``UNKNOWN`` and never ``ALIVE``.
     ``DEAD`` is the answer that matters anyway: it is what releases a claim held by a closed
     terminal.
+
+    Never on Windows. Signal 0 is ``CTRL_C_EVENT`` there, so the same call does not ask
+    whether the process exists: it presses Ctrl-C in the user's console.
     """
-    if not hasattr(os, "kill"):  # pragma: no cover - Windows without psutil
+    if sys.platform == "win32":
         return Liveness.UNKNOWN
     try:
         os.kill(pid, 0)

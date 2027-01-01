@@ -15,9 +15,9 @@
       "agent_type": null,
       "label": "web-api"
     },
-    "codex": {
-      "provider": "codex",
-      "session_id": "sess-codex-9",
+    "peer": {
+      "provider": "claude",
+      "session_id": "sess-claude-9",
       "pid": 5150,
       "create_time": 1788000120.0,
       "agent_id": null,
@@ -86,8 +86,8 @@
           },
           "at": "2026-09-03T12:24:00+00:00",
           "by": {
-            "provider": "codex",
-            "session_id": "sess-codex-9",
+            "provider": "claude",
+            "session_id": "sess-claude-9",
             "pid": 5150,
             "create_time": 1788000120.0,
             "agent_id": null,
@@ -99,7 +99,7 @@
         },
         "relevance": "HIGH",
         "signal": "same_resource",
-        "reason": "you read this at 66c88a1; it is now 66ffb19 (changed by codex/payments)",
+        "reason": "you read this at 66c88a1; it is now 66ffb19 (changed by claude/payments)",
         "state": "STALE",
         "observed_at": "2026-09-03T12:02:00+00:00"
       },
@@ -188,8 +188,8 @@
           },
           "at": "2026-09-03T12:26:00+00:00",
           "by": {
-            "provider": "codex",
-            "session_id": "sess-codex-9",
+            "provider": "claude",
+            "session_id": "sess-claude-9",
             "pid": 5150,
             "create_time": 1788000120.0,
             "agent_id": null,
@@ -201,7 +201,7 @@
         },
         "relevance": "MEDIUM",
         "signal": "test_for_resource",
-        "reason": "a test covering a file you read changed: you read src/auth.ts and codex/payments changed tests/auth.test.ts",
+        "reason": "a test covering a file you read changed: you read src/auth.ts and claude/payments changed tests/auth.test.ts",
         "state": "STALE",
         "observed_at": "2026-09-03T12:02:00+00:00"
       }
@@ -217,7 +217,7 @@
         ],
         "evidence": [
           "claude/web-api declared a write intent at 2026-09-03T12:20:00+00:00, ttl 900s",
-          "codex/payments declared a write intent at 2026-09-03T12:22:00+00:00, ttl 900s"
+          "claude/payments declared a write intent at 2026-09-03T12:22:00+00:00, ttl 900s"
         ],
         "signal": "write_intent_overlap"
       },
@@ -239,7 +239,8 @@
     "suppressed": 28,
     "degraded": [
       "codex is a write-only peer: it publishes no hook surface, so its reads are invisible here and it cannot be warned about yours"
-    ]
+    ],
+    "notes": []
   },
   "events": [
     {
@@ -386,22 +387,22 @@
       "seq": 6,
       "kind": "session_start",
       "at": "2026-09-03T12:04:30+00:00",
-      "agent_key": "codex:sess-codex-9:-",
+      "agent_key": "claude:sess-claude-9:-",
       "repo_root": "/home/dev/src/web-api",
-      "idempotency_key": "demo-session-codex",
+      "idempotency_key": "demo-session-peer",
       "schema": "sincelast/0.1",
       "payload": {
         "agent": {
-          "provider": "codex",
-          "session_id": "sess-codex-9",
+          "provider": "claude",
+          "session_id": "sess-claude-9",
           "pid": 5150,
           "create_time": 1788000120.0,
           "agent_id": null,
           "agent_type": null,
           "label": "payments"
         },
-        "provider": "codex",
-        "display": "codex/payments",
+        "provider": "claude",
+        "display": "claude/payments",
         "cwd": "/home/dev/src/web-api"
       }
     },
@@ -437,14 +438,14 @@
       "seq": 8,
       "kind": "write_intent",
       "at": "2026-09-03T12:22:00+00:00",
-      "agent_key": "codex:sess-codex-9:-",
+      "agent_key": "claude:sess-claude-9:-",
       "repo_root": "/home/dev/src/web-api",
-      "idempotency_key": "demo-intent-codex",
+      "idempotency_key": "demo-intent-peer",
       "schema": "sincelast/0.1",
       "payload": {
         "agent": {
-          "provider": "codex",
-          "session_id": "sess-codex-9",
+          "provider": "claude",
+          "session_id": "sess-claude-9",
           "pid": 5150,
           "create_time": 1788000120.0,
           "agent_id": null,
@@ -465,7 +466,7 @@
       "seq": 9,
       "kind": "change",
       "at": "2026-09-03T12:24:00+00:00",
-      "agent_key": "codex:sess-codex-9:-",
+      "agent_key": "claude:sess-claude-9:-",
       "repo_root": "/home/dev/src/web-api",
       "idempotency_key": "demo-change-auth",
       "schema": "sincelast/0.1",
@@ -484,8 +485,8 @@
         },
         "at": "2026-09-03T12:24:00+00:00",
         "by": {
-          "provider": "codex",
-          "session_id": "sess-codex-9",
+          "provider": "claude",
+          "session_id": "sess-claude-9",
           "pid": 5150,
           "create_time": 1788000120.0,
           "agent_id": null,
@@ -527,7 +528,7 @@
       "seq": 11,
       "kind": "change",
       "at": "2026-09-03T12:26:00+00:00",
-      "agent_key": "codex:sess-codex-9:-",
+      "agent_key": "claude:sess-claude-9:-",
       "repo_root": "/home/dev/src/web-api",
       "idempotency_key": "demo-change-test",
       "schema": "sincelast/0.1",
@@ -546,8 +547,8 @@
         },
         "at": "2026-09-03T12:26:00+00:00",
         "by": {
-          "provider": "codex",
-          "session_id": "sess-codex-9",
+          "provider": "claude",
+          "session_id": "sess-claude-9",
           "pid": 5150,
           "create_time": 1788000120.0,
           "agent_id": null,
@@ -621,15 +622,15 @@
       "seq": 14,
       "kind": "lease_acquire",
       "at": "2026-09-03T12:29:00+00:00",
-      "agent_key": "codex:sess-codex-9:-",
+      "agent_key": "claude:sess-claude-9:-",
       "repo_root": "/home/dev/src/web-api",
       "idempotency_key": "demo-lease-1",
       "schema": "sincelast/0.1",
       "payload": {
         "resource": "db-migration",
         "owner": {
-          "provider": "codex",
-          "session_id": "sess-codex-9",
+          "provider": "claude",
+          "session_id": "sess-claude-9",
           "pid": 5150,
           "create_time": 1788000120.0,
           "agent_id": null,

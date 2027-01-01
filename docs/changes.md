@@ -81,8 +81,10 @@ file the only baseline available is HEAD, a different question wearing the same 
 Reporting them would inflate every scan with churn the agent has no dependency on, and
 volume is how a warning becomes invisible.
 
-Creations are the exception, because a file that did not exist cannot be in `known`. They
-are measured against HEAD rather than against the agent's start, so `Change.at` carries the
+Two kinds of file are the exception: creations, because a file that did not exist cannot be
+in `known`, and a modified test of a file that is in `known` (by the naming convention in
+[relevance.md](relevance.md)), because what is expected of that file has moved. That holds when
+the test was moved to another name as well. A test that was changed and already committed shows up as the base moving, not here. Both are measured against HEAD rather than against the agent's start, so `Change.at` carries the
 file's **mtime** and a caller that knows when its agent started can discard the ones that
 predate it. At most `_MAX_CREATED` (500) are returned.
 
@@ -90,9 +92,34 @@ predate it. At most `_MAX_CREATED` (500) are returned.
 
 `Change.by` is always `None`. This layer sees content, not authorship: the commit author of
 an uncommitted edit is whoever ran `git config` last, and putting a peer's name on a change
-they did not make is worse than saying nothing. The join that *can* attribute a change,
-matching it against write intents and edit events from the hook side, happens above, with
-evidence. An unattributed change still invalidates.
+they did not make is worse than saying nothing. The join that *can* attribute a change
+happens above, in `cli.hook.stale_reads`: when a hook saw an agent leave exactly the bytes
+that are on disk now, and it was the last writer on record, that agent is named. Everything
+else, Codex included, stays unattributed and still invalidates.
+
+### Whose change it is
+
+The rule, kept in `core.state.project_knowledge`:
+
+> A change belongs to somebody else unless the agent's own hooks prove that it made it itself.
+> A write of its own may be left out only when the content just before it was what the agent
+> had last read or written, or when there was no file and it knew of none.
+
+What is not certain counts as somebody else's, until the agent reads the file again.
+
+| What happened | Reported to agent A? |
+|---|---|
+| A reads, A edits, A edits again | no |
+| a peer changes the file, A reads it, A edits it | no |
+| A creates a file | no |
+| a peer changes the file, A writes over it unread | yes, with the peer's name if it is known |
+| somebody puts back an older version, A's own included | yes |
+| two peers write one after the other | yes, the last one is named |
+| the file is deleted and made again with the same content | no |
+| the file is deleted and made again with other content, also by A | yes |
+| the file A read is moved with `git mv` | yes, as deleted |
+| A changes the file through the shell (`sed -i`, a formatter, `git checkout`) | yes, nobody can prove it was A |
+| a peer writes between the hook and A's write, while the user is asked | yes, where Claude Code reports the text it replaced |
 
 ### Failure is surfaced, never rendered as "nothing changed"
 

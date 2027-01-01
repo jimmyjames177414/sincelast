@@ -33,19 +33,17 @@ answer.
 | `UserPromptSubmit` | - | `TASK` | Only when `config.capture_task_text`. Redacted. |
 | `PostToolUse` | `Read` | `OBSERVE` / `READ` | The signal that exists nowhere else. |
 | `PostToolUse` | `Grep`, `Glob` | `OBSERVE` / `SEARCH` | Weaker: the agent saw that a file matched, not its contents. One event per matched file when the response lists them, capped at 50 with the tail counted. A search whose response lists no files records nothing: an observation needs a resource and a revision, and a search scope is a directory with neither. |
-| `PreToolUse` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | `WRITE_INTENT` | Carries `ttl_s` from config. |
-| `PreToolUse` | `Bash` | `NOTE` | Only when the command is consequential (commit, merge, worktree swap, deploy, migrate, delete). Command string redacted. Everything else produces nothing: a `NOTE` per `ls` would bury the ones that matter. |
-| `PostToolUse` | `Edit`, `Write` | `CHANGE` | Attributed to the agent. |
+| `PreToolUse` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | `WRITE_INTENT` | Carries `ttl_s` from config, and hashes of the content that the write is about to replace (`before`, `before_text`). |
+| `PreToolUse` | `Bash` | `NOTE` | Only when the command is consequential (commit, merge, worktree swap, deploy, migrate, delete). Command string redacted. A command that prints a file of the repository (`cat`, `head`, `sed` ..., also in a loop or as `cat < f`) leaves a `NOTE` with only the program's name, so that `check` can say it did not see that read. Everything else produces nothing: a `NOTE` per `ls` would bury the ones that matter. |
+| `PostToolUse` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | `CHANGE` | Attributed to the agent. `replaced_text` is the hash of the text the tool says it replaced. |
 | `Stop`, `SubagentStop` | - | `SESSION_END` | |
 | `FileChanged` | - | `CHANGE` | Unattributed, `Source.PROVIDER`. **Payload shape unverified.** |
 | `CwdChanged`, `WorktreeCreate` | - | `NOTE` | The agent's coherence domain moved. **Payload shape unverified.** |
 | `PostToolBatch` | - | - | No event. It is the second injection point, not an observation. |
 | anything else | | - | |
 
-`PostToolUse` on `MultiEdit`/`NotebookEdit` is deliberately **not** mapped to `CHANGE`, only to
-`WRITE_INTENT` at `PreToolUse`. Git is authoritative for changes, so a missing hook-side
-`CHANGE` costs attribution, not detection. Widening `POST_WRITE_TOOLS` is a one-line change if
-the principal wants it.
+The pair of `WRITE_INTENT` and `CHANGE` is what proves that a write was the agent's own and hid
+nobody else's. The rule is in [changes.md](changes.md#whose-change-it-is).
 
 ## Four rules that are easy to get wrong
 

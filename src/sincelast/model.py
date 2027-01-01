@@ -50,6 +50,8 @@ class ObservationKind(enum.Enum):
     SEARCH = "search"
     """Grep/Glob. Weaker than READ: the agent saw that a file matched, not its contents."""
     LIST = "list"
+    WRITE = "write"
+    """The agent left this content there itself. Derived from its own writes, never logged."""
 
 
 class CoherenceState(enum.Enum):
@@ -137,6 +139,10 @@ class Revision:
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+
+ABSENT = Revision(value="absent", kind="absent")
+"""There was no file. Not the same as ``None``, which means that nobody looked."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -382,6 +388,9 @@ class CoherenceCheck:
     degraded: tuple[str, ...] = ()
     """Reasons the answer may be incomplete -- hooks not firing, a provider with no read
     surface. A confident 'COHERENT' from a system that cannot see is the worst output."""
+    notes: tuple[str, ...] = ()
+    """Why there was nothing to compare, when that is no reason for doubt. Said, never counted
+    against the answer."""
 
     @property
     def coherent(self) -> bool:
@@ -403,4 +412,5 @@ class CoherenceCheck:
             "conflicts": [c.to_json() for c in self.conflicts],
             "suppressed": self.suppressed,
             "degraded": list(self.degraded),
+            "notes": list(self.notes),
         }

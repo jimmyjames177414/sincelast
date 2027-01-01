@@ -7,15 +7,17 @@ withheld by it. That asymmetry is why the write side is hook-free and the read s
 
 **Scope is the caller's ``known`` set, deliberately.** Given the resources an agent
 observed, this checks those resources and nothing else, so the cost is a stat and a hash
-per observed file rather than a walk of the repository. Two things fall outside that set
-and are still detected, because neither is bounded by it:
+per observed file rather than a walk of the repository. Three things fall outside that set
+and are still detected, because none is bounded by it:
 
 * the **base moving** -- a ``git checkout`` in a shared tree swaps the working tree out
   from under every other session at once, and no per-file comparison sees the cause;
 * **creations** -- a file that did not exist cannot be in ``known``, so one
-  ``git status`` call supplies them.
+  ``git status`` call supplies them;
+* **a modified test of an observed file** -- the agent read ``auth.ts``, and what is expected
+  of it moved. The same call supplies these.
 
-Modifications to files the agent never observed are *not* reported. They are not
+Other modifications to files the agent never observed are *not* reported. They are not
 answerable: "changed since you looked" needs a revision you looked at, and for an
 unobserved file the only available baseline is HEAD, which is a different question wearing
 the same words. Reporting them would inflate every scan with churn the agent has no
@@ -24,8 +26,8 @@ dependency on, and volume is how a warning becomes invisible.
 **Attribution is not attempted here.** ``Change.by`` is always None. This layer sees
 content, not authorship: the commit author of an uncommitted edit is whoever ran ``git
 config`` last, and guessing would put a peer's name on a change they did not make. The join
-that can attribute a change -- matching it against write intents and edit events from the
-hook side -- happens above, with evidence. An unattributed change still invalidates.
+that can attribute a change -- matching its content against edit events from the hook side --
+happens above, in ``cli.hook.stale_reads``. An unattributed change still invalidates.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from datetime import datetime, timezone
 from ..config import Config
 from ..identity import path_key
 from ..model import Change, Resource, Revision, Source
+from ..relevance.rules import is_test_for
 from .gitcmd import Deadline, GitUnavailable, run_git
 from .repo import REPO_RESOURCE_PATH, absolute_for, repo_resource, resource_from_relative
 from .revision import file_revision, head_revision
@@ -71,7 +74,7 @@ def changes_since(config: Config, repo_root: str, known: dict[str, Revision]) ->
     changes: list[Change] = []
     changes.extend(_base_moved(root, known, deadline, now))
     changes.extend(_observed(root, known, deadline, now))
-    changes.extend(_created(root, known, deadline, now))
+    changes.extend(_created_or_tests(root, known, deadline, now))
     return changes
 
 
@@ -140,10 +143,10 @@ def _observed(
     return changes
 
 
-def _created(
+def _created_or_tests(
     root: str, known: dict[str, Revision], deadline: Deadline, now: datetime
 ) -> list[Change]:
-    """Files that exist now and did not exist at HEAD.
+    """Files that did not exist at HEAD, and modified tests of files the agent observed.
 
     One ``git status`` call, not a walk: git answers this from its own index, honours
     ``.gitignore`` so a node_modules is never enumerated, and is bounded by the same
@@ -165,16 +168,20 @@ def _created(
     )
 
     changes: list[Change] = []
-    for code, relative in _parse_porcelain_z(result.stdout):
-        if not _is_creation(code):
-            continue
+    for code, relative, moved_from in _parse_porcelain_z(result.stdout):
         resource = resource_from_relative(root, relative)
         if resource is None or resource.path in known:
             continue
         absolute = absolute_for(root, resource.path)
+        if not _is_creation(code) and not _is_test_for_any(known, resource):
+            # A test that was moved to another name is still the test that was there.
+            origin = resource_from_relative(root, moved_from) if moved_from else None
+            if origin is None or origin.path in known or not _is_test_for_any(known, origin):
+                continue
+            resource = origin
         revision = file_revision(absolute)
         if revision is None:
-            continue  # added to the index and then removed from the tree
+            continue  # no longer in the tree
         changes.append(
             Change(
                 resource=resource,
@@ -195,14 +202,18 @@ def _is_creation(code: str) -> bool:
     return code == "??" or code.startswith("A")
 
 
-def _parse_porcelain_z(data: bytes) -> list[tuple[str, str]]:
-    """``XY<space>path`` records, NUL-separated.
+def _is_test_for_any(known: dict[str, Revision], resource: Resource) -> bool:
+    return any(is_test_for(key, resource.path) for key in known)
+
+
+def _parse_porcelain_z(data: bytes) -> list[tuple[str, str, str | None]]:
+    """``XY<space>path`` records, NUL-separated, as ``(code, path, moved from)``.
 
     A rename or copy emits the original path as a second field. Rename detection is left
     on rather than disabled with ``--no-renames``, which git only grew in 2.18; consuming
     the extra field costs two lines and removes a version floor.
     """
-    records: list[tuple[str, str]] = []
+    records: list[tuple[str, str, str | None]] = []
     fields = data.split(b"\x00")
     index = 0
     while index < len(fields):
@@ -212,9 +223,12 @@ def _parse_porcelain_z(data: bytes) -> list[tuple[str, str]]:
             continue  # the trailing empty field after the final NUL
         code = field[:2].decode("ascii", errors="replace")
         path = field[3:].decode("utf-8", errors="surrogateescape")
-        if code[0] in "RC" or code[1] in "RC":
+        origin = None
+        if (code[0] in "RC" or code[1] in "RC") and index < len(fields):
+            if "R" in code:  # after a copy the original is still where it was
+                origin = fields[index].decode("utf-8", errors="surrogateescape")
             index += 1
-        records.append((code, path))
+        records.append((code, path, origin))
     return records
 
 

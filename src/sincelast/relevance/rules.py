@@ -145,11 +145,13 @@ def _how_read(observation: Observation) -> str:
         return "matched a search you ran over"
     if observation.kind is ObservationKind.LIST:
         return "appeared in a listing you took of"
+    if observation.kind is ObservationKind.WRITE:
+        return "wrote"
     return "read"
 
 
 def _weak_evidence_note(observation: Observation) -> str:
-    if observation.kind is ObservationKind.READ:
+    if observation.kind in (ObservationKind.READ, ObservationKind.WRITE):
         return ""
     return (
         "; a search or listing hit shows only that the file matched, not what it contains, "

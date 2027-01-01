@@ -22,6 +22,7 @@ from . import claude, codex, hookspec, install
 __all__ = [
     "capture",
     "enrich_payload",
+    "hook_settings",
     "identity_from_payload",
     "install_plan",
     "translate_hook",
@@ -90,6 +91,11 @@ def capture(config: Config, payload: dict[str, Any], *, now: datetime | None = N
     if not isinstance(payload, dict) or not _has_hook_surface(payload):
         return []
     return claude.translate_hook(config, claude.enrich_payload(payload, at=now), now=now)
+
+
+def hook_settings(config: Config) -> dict[str, Any]:
+    """The settings to paste. There is one source for them, ``claude.registrations``."""
+    return hookspec.settings_fragment(claude.registrations(config))
 
 
 def install_plan(config: Config, project_dir: str) -> list[str]:

@@ -13,9 +13,11 @@ path, enforced with a watchdog rather than trusted: the work runs on a daemon th
 main thread emits only if that thread finished inside the budget. A hook that hangs is worse
 than a hook that says nothing, because the agent waits for it.
 
-**Default to allow.** This is an observer, not a gate. ``permissionDecision`` is always
-``"allow"`` and the warning travels in ``additionalContext``. Denying an action on evidence
-this indirect would be the fastest possible way to get the tool uninstalled.
+**Take no part in the permission decision.** This is an observer, not a gate. The warning
+travels in ``additionalContext`` and ``permissionDecision`` is never sent. ``"allow"`` is not
+the neutral answer it looks like: Claude Code reads it as an approval and skips the question
+it would have asked the user, so a warning would wave through the very command it is about.
+Denying on evidence this indirect would be the fastest way to get the tool uninstalled.
 
 **Emit well-formed output or none at all.** A bare ``{"permissionDecision": "deny"}`` with
 no ``hookSpecificOutput`` wrapper silently no-ops -- reported in anthropics/claude-code#76727
@@ -26,6 +28,7 @@ built from constants below, never assembled from payload data.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import sys
@@ -37,12 +40,15 @@ from typing import IO, Any
 from ..config import Config
 from ..identity import AgentIdentity
 from ..model import (
+    ABSENT,
     ActionKind,
+    Change,
     CoherenceCheck,
     Conflict,
     Invalidation,
     Observation,
     Relevance,
+    Revision,
     WriteIntent,
 )
 from .render import render_injection
@@ -55,16 +61,15 @@ __all__ = [
     "floor_relevance",
     "injection_json",
     "last_task_text",
-    "latest_observations",
     "main",
     "project_dir_for",
     "run",
+    "stale_reads",
     "strongest_invalidations",
     "target_resource",
 ]
 
 HOOK_EVENT_PRETOOLUSE = "PreToolUse"
-PERMISSION_ALLOW = "allow"
 
 
 def _classifier() -> tuple[frozenset[str], frozenset[str], Any] | None:
@@ -127,26 +132,6 @@ def action_for_payload(payload: dict[str, Any]) -> ActionKind | None:
         return None
 
 
-def latest_observations(observations: Sequence[Observation]) -> list[Observation]:
-    """One observation per resource, the most recent read.
-
-    ``EventStore.observations`` deliberately returns two rows when a resource was read at two
-    revisions: the later read is the Refresh that closed the earlier invalidation. A consumer
-    that does not collapse them can classify a change against the *superseded* read and
-    report a staleness the agent has already resolved -- a false alarm at full severity, and
-    the false-alarm rate is what decides whether these warnings keep being read.
-
-    Collapsed by observation time rather than row order, so it does not depend on the store's
-    ``ORDER BY``.
-    """
-    newest: dict[str, Observation] = {}
-    for observation in observations:
-        current = newest.get(observation.resource.path)
-        if current is None or observation.at >= current.at:
-            newest[observation.resource.path] = observation
-    return list(newest.values())
-
-
 def strongest_invalidations(
     relevance_module: Any, observations: Sequence[Observation], changes: Sequence[Any]
 ) -> list[Invalidation]:
@@ -174,6 +159,100 @@ def strongest_invalidations(
         if best is not None:
             found.append(best)
     return found
+
+
+def stale_reads(
+    config: Config,
+    events: Sequence[Any],
+    repo_root: str,
+    agent_key: str,
+    now: datetime,
+) -> tuple[list[Observation], list[Change], list[Invalidation]]:
+    """What the agent still relies on, what changed in the repository, and what that undoes.
+
+    git knows what a file holds now, never who wrote it. ``project_knowledge`` holds the rule
+    for whose change is whose; here it meets the files. A write the agent made on top of what
+    it knew is simply what it knows now, so it is no change at all.
+    """
+    from .. import gitscan, relevance
+    from ..core.state import project_knowledge, to_utc
+
+    horizon = to_utc(now).timestamp() - config.dependency_ttl_s
+    known = {
+        path: item
+        for path, item in project_knowledge(events, agent_key, repo_root).items()
+        # The base is stamped once for each commit, so its age says nothing.
+        if item.touched_at.timestamp() >= horizon or path == gitscan.REPO_RESOURCE_PATH
+    }
+    observations = [item.observation for item in known.values()]
+    lost = {path: item for path, item in known.items() if item.written_over and item.lost}
+
+    changes: list[Change] = []
+    for change in gitscan.changes_since(
+        config, repo_root, {path: item.observation.revision for path, item in known.items()}
+    ):
+        item = known.get(change.resource.path)
+        if change.resource.path in lost:
+            continue
+        changes.append(
+            dataclasses.replace(
+                change,
+                by=_writer_of(events, change.resource.path, change.after, agent_key),
+                # The content is not what the agent knew, so this came later, whatever date the
+                # file carries. A moved or restored file keeps its old one.
+                at=change.at if item is None else max(change.at, to_utc(item.observation.at)),
+            )
+        )
+    for path, item in lost.items():
+        changes.append(
+            Change(
+                resource=item.observation.resource,
+                before=item.observation.revision,
+                after=None if item.lost == ABSENT else item.lost,
+                at=item.touched_at,
+                by=_writer_of(events, path, item.lost, agent_key, before_own=True),
+            )
+        )
+
+    found = [
+        dataclasses.replace(
+            item, reason=f"{item.reason}; you have written over that since without reading it"
+        )
+        if item.resource.path in lost and item.change.resource.path == item.resource.path
+        else item
+        for item in strongest_invalidations(relevance, observations, changes)
+    ]
+    return observations, changes, found
+
+
+def _writer_of(
+    events: Sequence[Any],
+    path: str,
+    content: Revision | None,
+    agent_key: str,
+    *,
+    before_own: bool = False,
+) -> AgentIdentity | None:
+    """The peer whose hook saw it leave exactly this content, as the last recorded writer.
+
+    ``before_own`` looks past the agent's own writes, for content that it has written over.
+    The agent itself is never named: what reaches this point was not proven to be its own.
+    """
+    from ..core.state import decode_identity, decode_resource, decode_revision
+    from ..events import EventKind
+
+    for event in reversed(events):
+        if event.kind is not EventKind.CHANGE or not isinstance(event.payload, dict):
+            continue
+        by = decode_identity(event.payload.get("by"))
+        resource = decode_resource(event.payload.get("resource"))
+        if by is None or resource is None or resource.path != path:
+            continue
+        if by.key == agent_key and before_own:
+            continue
+        after = decode_revision(event.payload.get("after"))
+        return by if by.key != agent_key and after is not None and after == content else None
+    return None
 
 
 def collisions_for_agent(
@@ -270,7 +349,6 @@ def injection_json(context: str) -> str:
         {
             "hookSpecificOutput": {
                 "hookEventName": HOOK_EVENT_PRETOOLUSE,
-                "permissionDecision": PERMISSION_ALLOW,
                 "additionalContext": context,
             }
         },
@@ -304,15 +382,9 @@ def compute_check(
     moment = now or datetime.now(timezone.utc)
     store = core.open_store(config)
     try:
-        observations = latest_observations(
-            store.observations(identity.key, repo_root=repo_root, since_s=config.dependency_ttl_s)
-        )
-        known = {o.resource.path: o.revision for o in observations}
-        changes = gitscan.changes_since(config, repo_root, known)
-
-        invalidations = strongest_invalidations(relevance, observations, changes)
-
         events = list(store.read_since(0, repo_root=repo_root))
+        _, changes, invalidations = stale_reads(config, events, repo_root, identity.key, moment)
+
         state = core.project_state(events, now=moment, config=config, repo_root=repo_root)
         intents = list(state.write_intents)
 
@@ -405,8 +477,8 @@ def _record_base(config: Config, payload: dict[str, Any]) -> None:
 
     **Capture only, never at PreToolUse.** Stamping the base immediately before a check would
     overwrite the baseline with the very value it is about to be compared against, and the
-    alarm could never fire. The idempotency key is per (agent, base), so repeated hooks at
-    one base collapse and a genuine move records a new row.
+    alarm could never fire. Written only when it is not the base recorded last, so repeated
+    hooks at one base leave one row and every genuine move, a move back included, a new one.
     """
     from .. import core, gitscan, providers
     from ..events import Event, EventKind
@@ -438,11 +510,17 @@ def _record_base(config: Config, payload: dict[str, Any]) -> None:
         agent_key=identity.key,
         repo_root=root,
         payload=observation.to_json(),
-        idempotency_key=f"observe:base:{identity.key}:{revision.value}",
+        idempotency_key=f"observe:base:{identity.key}:{revision.value}:{at.isoformat()}",
     )
     store = core.open_store(config)
     try:
-        store.append([event])
+        bases = [
+            read
+            for read in store.observations(identity.key, repo_root=root, since_s=at.timestamp())
+            if read.resource.path == resource.path
+        ]
+        if not bases or bases[-1].revision != revision:
+            store.append([event])
     finally:
         with contextlib.suppress(Exception):
             store.close()

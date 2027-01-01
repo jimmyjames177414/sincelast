@@ -36,7 +36,7 @@ from typing import IO, Any
 
 from ..config import Config
 from ..events import Event, EventKind
-from ..identity import AgentIdentity
+from ..identity import AgentIdentity, path_key
 from ..model import (
     ActionKind,
     CoherenceCheck,
@@ -63,26 +63,6 @@ someone would put it there, defeated. Collapsing the two into ``2`` would make "
 attention" untrustworthy in the other direction, so the exit code carries *confidence*
 alongside findings, and ``CoherenceCheck.coherent`` stays a true statement about findings
 alone."""
-
-HOOK_SETTINGS: dict[str, Any] = {
-    "hooks": {
-        "UserPromptSubmit": [
-            {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
-        ],
-        "PostToolUse": [
-            {
-                "matcher": "Read|Grep|Glob|NotebookRead",
-                "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}],
-            }
-        ],
-        "PreToolUse": [
-            {
-                "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}],
-            }
-        ],
-    }
-}
 
 
 # --------------------------------------------------------------------------- plumbing
@@ -151,7 +131,7 @@ def _repo_root(args: argparse.Namespace) -> str:
         found = gitscan.repo_root_for(start)
     except Exception:  # no git is a degradation, not a failure
         found = None
-    return found or os.path.abspath(start)
+    return found or path_key(start)  # the form events are filed under
 
 
 def _open_store(config: Config) -> tuple[Any, str | None]:
@@ -217,7 +197,26 @@ def _identities(events: Sequence[Event]) -> dict[str, AgentIdentity]:
     return found
 
 
-def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
+_TOOL_EVENTS = frozenset(
+    {EventKind.OBSERVE, EventKind.REFRESH, EventKind.CHANGE, EventKind.WRITE_INTENT, EventKind.NOTE}
+)
+
+
+def _is_base(event: Event) -> bool:
+    """The stamp of the base commit, which every hook leaves. Not something the agent read."""
+    from ..gitscan import REPO_RESOURCE_PATH
+
+    resource = event.payload.get("resource")
+    return isinstance(resource, dict) and resource.get("path") == REPO_RESOURCE_PATH
+
+
+def _is_shell_read(event: Event) -> bool:
+    from ..providers.claude import SHELL_READ
+
+    return event.kind is EventKind.NOTE and event.payload.get("action") == SHELL_READ
+
+
+def _pick_agent(config: Config, events: Sequence[Event]) -> tuple[str, list[str]]:
     """Whose coherence to report on, and what to warn about the choice.
 
     The CLI is not an agent, so ``check`` and ``diff`` have to answer on someone's behalf.
@@ -226,25 +225,96 @@ def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
     confident COHERENT that means only "this agent never looked at anything". That is the
     exact failure the degraded field exists to prevent, and it is silent unless the choice
     is made deliberately.
-    """
-    reads: dict[str, datetime] = {}
-    for event in events:
-        if event.kind in (EventKind.OBSERVE, EventKind.REFRESH) and event.agent_key:
-            reads[event.agent_key] = max(reads.get(event.agent_key, event.at), event.at)
 
-    ordered = sorted(reads.items(), key=lambda item: item[1])
-    if not ordered:
-        keys = _agent_keys(events)
+    Only live reads make the choice a doubtful one. Agents that left yesterday do not.
+    """
+    since = _now().timestamp() - config.dependency_ttl_s
+    acted = [e for e in events if e.kind in _TOOL_EVENTS and not _is_base(e)]
+    reads = [
+        e for e in acted if e.kind in (EventKind.OBSERVE, EventKind.REFRESH) or _is_shell_read(e)
+    ]
+    live = _agent_keys([e for e in reads if e.at.timestamp() >= since])
+    if not live:
+        recent = [e for e in acted if e.at.timestamp() >= since]
+        keys = _agent_keys(recent) or _agent_keys(reads) or _agent_keys(events)
         return (keys[-1] if keys else ""), []
 
-    chosen = ordered[-1][0]
-    if len(ordered) == 1:
+    chosen = live[-1]
+    if len(live) == 1:
         return chosen, []
-    others = len(ordered) - 1
     return chosen, [
-        f"{others + 1} agents have live reads here; this answers for {chosen}. "
+        f"{len(live)} agents have live reads here; this answers for {chosen}. "
         "Pass --agent to name a different one."
     ]
+
+
+def _unseen_reads(
+    config: Config,
+    repo_root: str,
+    agent_key: str,
+    observations: Sequence[Observation],
+    events: Sequence[Event],
+) -> tuple[list[str], list[str]]:
+    """Why an empty answer for this agent would not be an all-clear, and what to say beside it.
+
+    Reads are only visible through the Read, Grep and Glob tools. An agent that opened its
+    files with ``cat`` leaves nothing to compare, and "nothing to compare" must not come out
+    as COHERENT.
+
+    Reads that are merely too old are no doubt by themselves. When the agent is gone they
+    concern nobody, and whoever commits the next day is not stopped. When it is still at work
+    the old reads are looked at after all: only if one of those files has changed is there
+    something to doubt.
+    """
+    from .. import gitscan
+    from ..core.state import project_knowledge
+
+    reasons: list[str] = []
+    notes: list[str] = []
+    minutes = f"{config.dependency_ttl_s / 60:g} minutes"
+    since = _now().timestamp() - config.dependency_ttl_s
+    own = [e for e in events if e.agent_key == agent_key]
+    recent = [e for e in own if e.at.timestamp() >= since]
+    if all(o.resource.path == gitscan.REPO_RESOURCE_PATH for o in observations):
+        old = {
+            path: item.observation.revision
+            for path, item in project_knowledge(events, agent_key, repo_root).items()
+            if path != gitscan.REPO_RESOURCE_PATH
+        }
+        changed = [
+            change.resource.path
+            for change in (gitscan.changes_since(config, repo_root, old) if old and recent else [])
+            if change.resource.path in old
+        ]
+        if own and not recent:
+            notes.append(
+                f"The last agent here did nothing in the last {minutes}, and older reads do not "
+                "count. If one did work here since, run `sincelast doctor`."
+            )
+        elif not old:
+            reasons.append(
+                f"no file read was recorded for this agent in the last {minutes}, so there is "
+                "nothing to compare against"
+            )
+        elif changed:
+            reasons.append(
+                f"this agent is at work and last read {', '.join(changed[:3])}"
+                f"{' and others' if changed[3:] else ''} more than {minutes} ago; changed since"
+            )
+        else:
+            notes.append(
+                f"This agent read nothing in the last {minutes}. What it read before that is "
+                "unchanged."
+            )
+    readers = sorted({str(e.payload.get("detail")) for e in recent if _is_shell_read(e)})
+    if readers:
+        count = sum(1 for e in recent if _is_shell_read(e))
+        reasons.append(
+            f"this agent also read files in the shell ({count}x: {', '.join(readers)}). Only the "
+            "Read, Grep and Glob tools are tracked, so a change to those files is not reported "
+            "here."
+        )
+    return reasons, notes
 
 
 def _live_check(
@@ -264,7 +334,7 @@ def _live_check(
     if requested:
         agent_key = str(requested)
     else:
-        agent_key, ambiguity = _pick_agent(events)
+        agent_key, ambiguity = _pick_agent(config, events)
         degraded.extend(ambiguity)
     if not agent_key:
         degraded.append(
@@ -288,19 +358,19 @@ def _live_check(
         from .. import core as core_module
         from .. import gitscan, relevance
 
-        observations = hook_module.latest_observations(
-            store.observations(agent_key, repo_root=repo_root, since_s=config.dependency_ttl_s)
+        moment = _now()
+        observations, changes, invalidations = hook_module.stale_reads(
+            config, events, repo_root, agent_key, moment
         )
-        known = {o.resource.path: o.revision for o in observations}
+        known = {o.resource.path for o in observations}
+        reasons, notes = _unseen_reads(config, repo_root, agent_key, observations, events)
+        degraded.extend(reasons)
         if observations and gitscan.REPO_RESOURCE_PATH not in known:
             degraded.append(
                 "no base commit has been recorded for this agent, so a `git checkout` or "
                 "`git reset` under it cannot be detected. It is stamped on capture, so one "
                 "more tool call in this repository clears this."
             )
-        changes = gitscan.changes_since(config, repo_root, known)
-        invalidations = hook_module.strongest_invalidations(relevance, observations, changes)
-        moment = _now()
         state = core_module.project_state(events, now=moment, config=config, repo_root=repo_root)
         intents = list(state.write_intents)
 
@@ -323,7 +393,7 @@ def _live_check(
                 f"{len(state.decisions)} active decision(s) were not checked: this agent holds "
                 "no live write intent, so there is no resource to scope them against."
             )
-        return relevance.build_check(
+        check: CoherenceCheck = relevance.build_check(
             agent=identity,
             action=action,
             invalidations=invalidations,
@@ -335,6 +405,7 @@ def _live_check(
             max_shown=_limit(args),
             min_relevance=hook_module.floor_relevance(config),
         )
+        return dataclasses.replace(check, notes=tuple(notes))
     except Exception as exc:
         degraded.append(f"the coherence engine could not answer ({_why(exc)})")
         return CoherenceCheck(agent=identity, action=action, at=_now(), degraded=tuple(degraded))
@@ -553,24 +624,22 @@ def cmd_doctor(config: Config, args: argparse.Namespace, out: IO[str], err: IO[s
 def cmd_install(config: Config, args: argparse.Namespace, out: IO[str], err: IO[str]) -> int:
     del err
     project_dir = _repo_root(args)
-    try:
-        from .. import providers
+    from .. import providers
 
-        steps = list(providers.install_plan(config, project_dir))
-    except Exception:  # the printed plan must survive an absent provider layer
-        steps = []
+    settings = providers.hook_settings(config)
+    steps = list(providers.install_plan(config, project_dir))
 
     if _flag(args, "json"):
         _write(
             out,
             json.dumps(
-                {"project_dir": project_dir, "settings": HOOK_SETTINGS, "steps": steps}, indent=2
+                {"project_dir": project_dir, "settings": settings, "steps": steps}, indent=2
             ),
         )
         return EXIT_OK
 
     _write(out, f"Add this to {Path(project_dir) / '.claude' / 'settings.json'}:\n")
-    _write(out, json.dumps(HOOK_SETTINGS, indent=2))
+    _write(out, json.dumps(settings, indent=2))
     _write(out, "")
     for step in steps:
         _write(out, f"  - {step}")
@@ -944,7 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common()
     parser = argparse.ArgumentParser(
         prog="sincelast",
-        description="Tell a coding agent what changed underneath it, before it acts.",
+        description="Tell a coding agent what changed underneath it, as it acts.",
         parents=[common],
     )
     parser.add_argument("--version", action="version", version=f"sincelast {__version__}")

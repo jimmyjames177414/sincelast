@@ -25,7 +25,9 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,7 +38,7 @@ from ..events import Event, EventKind
 from ..identity import path_key
 from ..version import __version__
 from .claude import registrations
-from .hookspec import HookRegistration, settings_fragment
+from .hookspec import HookRegistration
 
 __all__ = [
     "SILENT_FAILURE_MODES",
@@ -151,12 +153,24 @@ def record_hook_fired(
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
     return path
+
+
+def _replace(source: str, target: Path) -> None:
+    """``os.replace``, with a little patience: Windows refuses while another hook process still
+    has the target open to read it."""
+    for _ in range(5):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+    os.replace(source, target)
 
 
 # --------------------------------------------------------------------------- settings
@@ -246,7 +260,6 @@ def install_plan(config: Config, project_dir: str) -> list[str]:
     target = project / ".claude" / "settings.json"
     default = registrations(config)
     optional = tuple(r for r in registrations(config, include_optional=True) if r.optional)
-    fragment = json.dumps(settings_fragment(default), indent=2, sort_keys=True)
 
     steps: list[str] = [
         f"sincelast {__version__} install plan for {path_key(project_dir)}",
@@ -254,8 +267,8 @@ def install_plan(config: Config, project_dir: str) -> list[str]:
         "yours, and a tool that edits it silently has already broken the promise it sells.",
         "",
         f"1. Open or create {target}",
-        "2. Merge this into it (keep any hooks you already have -- entries are a list per event):",
-        fragment,
+        "2. Merge the settings printed above into it (keep any hooks you already have -- entries "
+        "are a list per event).",
         "",
         "3. Trust the directory ONCE, interactively:",
         f"     cd {project} && claude",
@@ -347,6 +360,16 @@ def verify_hooks(config: Config, project_dir: str) -> tuple[bool, list[str]]:
     notes.append(f"INSTALLED: {len(found)} hook(s) in {where} for {', '.join(events_registered)}")
     notes.extend(problems)
 
+    missing = _missing_from(found, config)
+    if missing:
+        notes.append(
+            f"OUT OF DATE: these hooks are from an older version and do not cover "
+            f"{'; '.join(missing)}. Without that, check can hold an agent's own edits against it "
+            "and cannot name who wrote a file. Run `sincelast install` and replace the old "
+            "sincelast entries with the block it prints."
+        )
+        return False, notes
+
     if not evidence:
         notes.append(
             "NOT FIRING: no hook has ever been observed for this project. Registration is "
@@ -411,6 +434,38 @@ def verify_hooks(config: Config, project_dir: str) -> tuple[bool, list[str]]:
         return False, notes
 
     return _verify_read_capture(evidence, seen_map, notes)
+
+
+def _missing_from(found: Sequence[_Registered], config: Config) -> list[str]:
+    """The tool calls this version needs to see and the installed hooks let pass.
+
+    Only calls that carry a tool are compared. The other events make an answer richer, not
+    truer, and a user may have left them out on purpose.
+    """
+    missing: list[str] = []
+    for needed in registrations(config):
+        if needed.matcher is None:
+            continue
+        installed = [reg.matcher for reg in found if reg.event == needed.event]
+        tools = [
+            tool
+            for tool in needed.matcher.split("|")
+            if not any(_matches(matcher, tool) for matcher in installed)
+        ]
+        if tools:
+            missing.append(f"{needed.event} for {', '.join(tools)}")
+    return missing
+
+
+def _matches(matcher: str | None, tool: str) -> bool:
+    """Whether a registered matcher covers a tool. A wildcard does on paper; that it may still
+    produce nothing is reported on its own, and the observed events decide."""
+    if matcher is None or matcher.strip() in {"", "*", "**"}:
+        return True
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return False
 
 
 def _verify_read_capture(

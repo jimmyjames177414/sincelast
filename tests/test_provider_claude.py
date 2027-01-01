@@ -153,18 +153,18 @@ def test_the_settings_fragment_groups_entries_by_event(config: Config) -> None:
     assert set(fragment) == {"hooks"}
     entry = fragment["hooks"]["PostToolUse"][0]
     assert entry["hooks"][0]["command"] == "sincelast hook"
-    assert entry["hooks"][0]["timeout"] == 2
+    assert entry["hooks"][0]["timeout"] == 5
     assert "matcher" not in fragment["hooks"]["Stop"][0], "a non-tool event takes no matcher"
 
 
 # --------------------------------------------------------------- injection
 
 
-def test_pre_tool_use_can_inject_context_and_defaults_to_allowing() -> None:
+def test_pre_tool_use_can_inject_context_and_decides_nothing_by_default() -> None:
     out = pre_tool_use_output(additional_context="src/auth.ts changed under you")
     specific = out["hookSpecificOutput"]
     assert specific["hookEventName"] == "PreToolUse"
-    assert specific["permissionDecision"] == "allow"
+    assert "permissionDecision" not in specific, "allow would skip the user's own question"
     assert specific["additionalContext"] == "src/auth.ts changed under you"
 
 
@@ -174,6 +174,25 @@ def test_an_unknown_permission_decision_is_refused() -> None:
 
 
 # --------------------------------------------------------------- enrichment
+
+
+def test_files_go_by_the_repository_not_by_the_folder_of_the_agent(tmp_path: Path) -> None:
+    main, tree = tmp_path / "web-api", tmp_path / "web-api" / ".worktrees" / "fix"
+    for root in (main, tree):
+        (root / "src").mkdir(parents=True)
+        (root / ".git").mkdir()
+        (root / "src" / "a.ts").write_text("x")
+
+    def filed(cwd: Path, target: Path) -> list[str]:
+        payload = {"cwd": str(cwd), "tool_name": "Read", "tool_input": {"file_path": str(target)}}
+        roots = enrich_payload(payload)["repo_roots"]
+        return [path_key(root) for root in roots if target.is_relative_to(root)]
+
+    assert filed(main / "src", main / "src" / "a.ts") == [path_key(main)]
+    assert filed(tree / "src", tree / "src" / "a.ts") == [path_key(tree)]
+    assert filed(tree / "src", main / "src" / "a.ts") == [path_key(main)]
+    # from a folder beside it, the worktree's own root is known and comes first
+    assert max(filed(main / "src", tree / "src" / "a.ts"), key=len) == path_key(tree)
 
 
 def test_discover_repo_root_walks_up_to_the_git_directory(tmp_path: Path) -> None:

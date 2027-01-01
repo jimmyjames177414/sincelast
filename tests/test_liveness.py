@@ -116,6 +116,20 @@ def test_without_psutil_a_running_pid_is_unknown_rather_than_alive(
     assert is_dead(MY_PID, MY_CREATE_TIME) is False
 
 
+def test_without_psutil_windows_is_never_signalled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Signal 0 is ``CTRL_C_EVENT`` on Windows: the harmless question asked everywhere else
+    would interrupt whatever runs in the user's console, the agent included."""
+
+    def signalled(*args: object) -> None:
+        raise AssertionError("os.kill must not be called on Windows")
+
+    monkeypatch.setattr(liveness, "_psutil", None)
+    monkeypatch.setattr(liveness.sys, "platform", "win32")
+    monkeypatch.setattr(liveness.os, "kill", signalled)
+    assert probe(MY_PID, MY_CREATE_TIME) is Liveness.UNKNOWN
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot answer this without psutil")
 def test_without_psutil_an_exited_process_is_still_detected_as_dead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

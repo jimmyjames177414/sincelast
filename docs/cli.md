@@ -32,7 +32,7 @@ additionally takes `--task TEXT`.
 
 | Code | Meaning |
 |---|---|
-| `0` | Coherent |
+| `0` | Coherent, or nothing to compare |
 | `1` | Usage error, or a write that did not land |
 | `2` | Invalidations or conflicts need attention |
 | `3` | Could not verify -- the check ran degraded |
@@ -64,7 +64,7 @@ so `--json` consumers can tell the two apart via `degraded`.
 WHAT CHANGED SINCE YOU LAST ACTED
 
   HIGH    src/auth.ts
-          you read this at 66c88a1; codex/payments changed it to 66ffb19
+          you read this at 66c88a1; claude/payments changed it to 66ffb19
   MEDIUM  tests/auth.test.ts
           a test covering a file you read changed
 
@@ -155,6 +155,20 @@ The CLI is not an agent, so `check` and `diff` have to answer on someone's behal
 recently active one, because an agent with no reads has no dependencies and answering for it
 produces a confident `COHERENT` that means only "this agent never looked at anything".
 
+Reads are seen only through the `Read`, `Grep` and `Glob` tools. When the agent has no
+recorded read at all, or also opened files of the repository in the shell (`cat`, `head`,
+`sed -n` and the like), `check` and `diff` say so as a `degraded` reason and exit `3` instead
+of `0`. A file that plainly lies outside the repository does not count. Reads through other
+programs (`grep`, `git show`, `xargs cat`, a script that prints a file) are not noticed.
+
+A read counts for two hours (`dependency_ttl_s`). When no agent here has a younger one:
+
+| The agent | Answer |
+|---|---|
+| did nothing in those two hours | `NOTHING TO COMPARE`, exit `0`. `--json` has it under `notes` |
+| is at work, and the files it read earlier are unchanged | the same |
+| is at work, and one of those files has changed | `UNVERIFIED`, exit `3`, with the file's name |
+
 When more than one agent has live reads, the choice is named as a `degraded` reason. Pass
 `--agent <provider:session:agent>` to answer for a different one; `sincelast status` lists
 the keys.
@@ -166,20 +180,23 @@ the keys.
 ```json
 {
   "hooks": {
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }] }
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
-    "PostToolUse": [
-      {
-        "matcher": "Read|Grep|Glob|NotebookRead",
-        "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }]
-      }
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ],
     "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-        "hooks": [{ "type": "command", "command": "sincelast hook", "timeout": 5 }]
-      }
+      {"matcher": "Bash|Edit|MultiEdit|NotebookEdit|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Edit|Glob|Grep|MultiEdit|NotebookEdit|Read|Write", "hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
+    ],
+    "SubagentStop": [
+      {"hooks": [{"type": "command", "command": "sincelast hook", "timeout": 5}]}
     ]
   }
 }
@@ -187,6 +204,9 @@ the keys.
 
 No matcher is `*`: one configured that way produced nothing across hundreds of tool calls in
 a live session while others in the same file fired normally.
+
+After an update, paste the block again in place of the old entries: `doctor` reports
+`OUT OF DATE` when the installed hooks miss a tool that this version needs to see.
 
 Then run `sincelast doctor`, which proves the hooks fire by observing a real event rather
 than by reading the text you just pasted. Hook failure is silent in at least four ways -- an
@@ -201,16 +221,20 @@ The hook entry point reads a payload on stdin and, at `PreToolUse` on a conseque
 emits exactly one line:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","additionalContext":"..."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}
 ```
 
-Four rules it never breaks:
+What it never breaks, and what it cannot do:
 
 - **It never blocks the agent.** Any internal failure exits `0` with no output.
 - **It never exceeds `Config.timeout_s`** (2 s by default). The work runs on a watchdog
   thread and an overrunning one is abandoned with its output discarded.
-- **`permissionDecision` is always `allow`.** This is an observer, not a gate; the warning
-  travels in `additionalContext`.
+- **It takes no permission decision.** This is an observer, not a gate; the warning travels
+  in `additionalContext` and `permissionDecision` is never sent. Sending `allow` would make
+  Claude Code skip the question it would otherwise ask you before that command.
+- **It comes with the result, not before it.** Claude Code gives the agent the note together
+  with the result of the tool call, so it corrects a write that has landed. For an answer
+  before anything happens there is `sincelast check`.
 - **Output is well formed or absent.** A bare `{"permissionDecision": ...}` without the
   `hookSpecificOutput` wrapper silently no-ops
   ([anthropics/claude-code#76727](https://github.com/anthropics/claude-code/issues/76727)),
