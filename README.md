@@ -127,8 +127,9 @@ already running."
   that likes the shell you will see that often.
 - **A read counts for two hours.** When no agent has read or written anything here for that
   long, `check` says `NOTHING TO COMPARE` and exits `0`, so your own commit the next day goes
-  through. When an agent is still at work and a file it read before that has changed since,
-  `check` names the file and exits `3`.
+  through. Hooks that stopped firing since would look the same; `doctor` tells them apart.
+  When an agent is still at work and a file it read before that has changed since, `check`
+  names the file and exits `3`.
 - **An agent's own edit is left out only when it is proven.** The file must have held what that
   agent last read or wrote just before the edit. Writing over a change it never read is
   reported until it reads the file again, and so are its changes through the shell.
@@ -190,7 +191,7 @@ sincelast export --format rollcall
 
 | Exit code | Meaning |
 |---:|---|
-| `0` | Nothing you read has changed underneath you |
+| `0` | Nothing you read has changed underneath you, or `NOTHING TO COMPARE` |
 | `2` | Findings: something you read has changed and it matters |
 | `3` | `UNVERIFIED`. The check could not see, so it refuses to report all-clear |
 

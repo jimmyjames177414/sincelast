@@ -640,18 +640,32 @@ def test_a_look_at_a_file_outside_the_repository_changes_nothing(
 
 @requires_git
 def test_whoever_commits_the_next_day_is_not_stopped(git_repo: Path) -> None:
+    from conftest import _git
+
     for who in ("sess-A", "sess-B"):
         auth = str(git_repo / "src" / "auth.ts")
         _fire(git_repo, who, "PostToolUse", "Read", f"r{who}", file_path=auth)
         _fire(git_repo, who, "PreToolUse", "Bash", f"c{who}", command="cat src/cache.ts")
     _hours_pass(20)
     _fire(git_repo, "sess-C", "SessionStart", "", "s1")
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "the person's first commit")
     (git_repo / "src" / "auth.ts").write_text("// the person's own work\n")
 
     code, out, _ = run("check", "--repo", str(git_repo))
     assert code == main_module.EXIT_OK, out
     assert "NOTHING TO COMPARE" in out and "COHERENT" not in out
-    assert "read nothing in the last 120 minutes" in out
+    assert "did nothing in the last 120 minutes" in out
+    assert "sincelast doctor" in out, "hooks that stopped firing would look the same"
+
+
+@requires_git
+def test_an_agent_that_only_used_the_shell_and_left_stops_nobody(git_repo: Path) -> None:
+    _fire(git_repo, "sess-A", "PreToolUse", "Bash", "c1", command="cat src/auth.ts")
+    assert run("check", "--repo", str(git_repo))[0] == main_module.EXIT_UNVERIFIED
+    _hours_pass(20)
+    assert run("check", "--repo", str(git_repo))[0] == main_module.EXIT_OK
+    unknown = run("check", "--repo", str(git_repo), "--agent", "claude:mistyped:-")
+    assert unknown[0] == main_module.EXIT_UNVERIFIED
 
 
 @requires_git

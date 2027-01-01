@@ -273,7 +273,8 @@ def _unseen_reads(
     notes: list[str] = []
     minutes = f"{config.dependency_ttl_s / 60:g} minutes"
     since = _now().timestamp() - config.dependency_ttl_s
-    recent = [e for e in events if e.agent_key == agent_key and e.at.timestamp() >= since]
+    own = [e for e in events if e.agent_key == agent_key]
+    recent = [e for e in own if e.at.timestamp() >= since]
     if all(o.resource.path == gitscan.REPO_RESOURCE_PATH for o in observations):
         old = {
             path: item.observation.revision
@@ -285,7 +286,12 @@ def _unseen_reads(
             for change in (gitscan.changes_since(config, repo_root, old) if old and recent else [])
             if change.resource.path in old
         ]
-        if not old:
+        if own and not recent:
+            notes.append(
+                f"The last agent here did nothing in the last {minutes}, and older reads do not "
+                "count. If one did work here since, run `sincelast doctor`."
+            )
+        elif not old:
             reasons.append(
                 f"no file read was recorded for this agent in the last {minutes}, so there is "
                 "nothing to compare against"
@@ -297,7 +303,8 @@ def _unseen_reads(
             )
         else:
             notes.append(
-                f"This agent read nothing in the last {minutes}, and older reads do not count."
+                f"This agent read nothing in the last {minutes}. What it read before that is "
+                "unchanged."
             )
     readers = sorted({str(e.payload.get("detail")) for e in recent if _is_shell_read(e)})
     if readers:
