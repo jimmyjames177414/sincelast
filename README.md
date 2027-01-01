@@ -12,6 +12,10 @@ invalidate it, with the reason, the moment it acts on them.**
 
 </div>
 
+https://github.com/user-attachments/assets/04ac0b9e-ea50-4689-9dda-03c0761af985
+
+<p align="center"><sub>76 seconds: Claude reads a price list, a script changes it to cents, and <code>sincelast</code> tells Claude in time to turn a $5000.00 checkout back into $50.00. Recorded with Claude Code (Haiku); the voices are computer-made.</sub></p>
+
 One asymmetry makes this possible, and it is the whole architecture:
 
 > Detecting a peer's *writes* needs no hooks: git already records them.
