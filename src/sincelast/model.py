@@ -50,6 +50,8 @@ class ObservationKind(enum.Enum):
     SEARCH = "search"
     """Grep/Glob. Weaker than READ: the agent saw that a file matched, not its contents."""
     LIST = "list"
+    WRITE = "write"
+    """The agent left this content there itself. Derived from its own writes, never logged."""
 
 
 class CoherenceState(enum.Enum):
@@ -137,6 +139,10 @@ class Revision:
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+
+ABSENT = Revision(value="absent", kind="absent")
+"""There was no file. Not the same as ``None``, which means that nobody looked."""
 
 
 @dataclasses.dataclass(frozen=True)

@@ -304,10 +304,11 @@ def _live_check(
         from .. import core as core_module
         from .. import gitscan, relevance
 
-        observations = hook_module.latest_observations(
-            store.observations(agent_key, repo_root=repo_root, since_s=config.dependency_ttl_s)
+        moment = _now()
+        observations, changes, invalidations = hook_module.stale_reads(
+            config, events, repo_root, agent_key, moment
         )
-        known = {o.resource.path: o.revision for o in observations}
+        known = {o.resource.path for o in observations}
         degraded.extend(_unseen_reads(config, agent_key, observations, events))
         if observations and gitscan.REPO_RESOURCE_PATH not in known:
             degraded.append(
@@ -315,11 +316,6 @@ def _live_check(
                 "`git reset` under it cannot be detected. It is stamped on capture, so one "
                 "more tool call in this repository clears this."
             )
-        changes = hook_module.peer_changes(
-            events, gitscan.changes_since(config, repo_root, known), agent_key
-        )
-        invalidations = hook_module.strongest_invalidations(relevance, observations, changes)
-        moment = _now()
         state = core_module.project_state(events, now=moment, config=config, repo_root=repo_root)
         intents = list(state.write_intents)
 

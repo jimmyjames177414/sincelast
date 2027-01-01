@@ -36,6 +36,7 @@ from ..config import Config
 from ..events import Event, EventKind
 from ..identity import AgentIdentity
 from ..model import (
+    ABSENT,
     Decision,
     DecisionStatus,
     Lease,
@@ -301,6 +302,102 @@ def close_written(intents: Sequence[WriteIntent], events: Iterable[Event]) -> li
         not in landed
         or to_utc(intent.at) > landed[key]
     ]
+
+
+# --------------------------------------------------------------------------- knowledge
+
+
+@dataclasses.dataclass(frozen=True)
+class Knowledge:
+    """What one agent last knew one resource to hold."""
+
+    observation: Observation
+    """Its last read, or a later write of its own that was made on top of what it knew."""
+    touched_at: datetime
+    """Its last read or write, whichever came later."""
+    written_over: bool = False
+    """It has written since, and not on top of what it knew."""
+    lost: Revision | None = None
+    """The content it wrote over unread, or ``ABSENT``. ``None`` when that was not recorded."""
+
+
+def project_knowledge(
+    events: Iterable[Event], agent_key: str, repo_root: str
+) -> dict[str, Knowledge]:
+    """What this agent knows each resource to hold, keyed by path.
+
+    **The rule.** A change belongs to somebody else unless the agent's own hooks prove that it
+    made it itself. A write of its own moves its knowledge forward only when the content just
+    before the write was what it had last read or written, or when there was no file and it
+    knew of none; any other write leaves its knowledge where it was, until it reads again.
+
+    So what is not certain counts as somebody else's: a write whose hook did not say what was
+    there before, one through the shell, one over a file that a peer had changed.
+    """
+    known: dict[str, Knowledge] = {}
+    intents: dict[str, Mapping[str, Any]] = {}
+    for event in events:
+        if event.agent_key != agent_key:
+            continue
+        payload = event.payload
+        call = _opt_str(payload.get("tool_use_id"))
+
+        if event.kind in READ_KINDS:
+            read = decode_observation(payload)
+            if read is None or read.resource.repo_root != repo_root:
+                continue
+            current = known.get(read.resource.path)
+            # Hooks of parallel calls can be stored in the wrong order.
+            if current is None or to_utc(read.at) >= to_utc(current.observation.at):
+                known[read.resource.path] = Knowledge(read, to_utc(read.at))
+        elif event.kind is EventKind.WRITE_INTENT and call:
+            intents[call] = payload
+        elif event.kind is EventKind.CHANGE:
+            by = decode_identity(payload.get("by"))
+            resource = decode_resource(payload.get("resource"))
+            if by is None or by.key != agent_key or resource is None:
+                continue
+            if resource.repo_root != repo_root:
+                continue
+            before = _content_written_over(intents.get(call or ""), payload)
+            after = decode_revision(payload.get("after"))
+            at = to_utc(event.at)
+            current = known.get(resource.path)
+            if current is None:
+                on_top = before == ABSENT
+            else:
+                on_top = not current.written_over and before == current.observation.revision
+            if on_top and after is not None:
+                written = Observation(
+                    agent=by, resource=resource, revision=after, at=at, kind=ObservationKind.WRITE
+                )
+                known[resource.path] = Knowledge(written, at)
+            elif current is not None:
+                known[resource.path] = dataclasses.replace(
+                    current,
+                    touched_at=at,
+                    written_over=True,
+                    lost=current.lost if current.written_over else before,
+                )
+    return known
+
+
+def _content_written_over(
+    intent: Mapping[str, Any] | None, change: Mapping[str, Any]
+) -> Revision | None:
+    """What a write replaced, or None when the hooks cannot say.
+
+    ``before`` was hashed by the hook that ran ahead of the write. The user may have been asked
+    for permission after that, so where the tool itself reports the text it replaced, that has
+    the last word.
+    """
+    if intent is None:
+        return None
+    replaced = _opt_str(change.get("replaced_text"))
+    expected = _opt_str(intent.get("before_text"))
+    if replaced and expected and replaced != expected:
+        return Revision(value=replaced)
+    return decode_revision(intent.get("before"))
 
 
 # --------------------------------------------------------------------------- ledgers

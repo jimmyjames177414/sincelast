@@ -27,7 +27,7 @@ dependency on, and volume is how a warning becomes invisible.
 content, not authorship: the commit author of an uncommitted edit is whoever ran ``git
 config`` last, and guessing would put a peer's name on a change they did not make. The join
 that can attribute a change -- matching its content against edit events from the hook side --
-happens above, in ``cli.hook.peer_changes``. An unattributed change still invalidates.
+happens above, in ``cli.hook.stale_reads``. An unattributed change still invalidates.
 """
 
 from __future__ import annotations

@@ -40,6 +40,7 @@ from typing import IO, Any
 from ..config import Config
 from ..identity import AgentIdentity
 from ..model import (
+    ABSENT,
     ActionKind,
     Change,
     CoherenceCheck,
@@ -47,6 +48,7 @@ from ..model import (
     Invalidation,
     Observation,
     Relevance,
+    Revision,
     WriteIntent,
 )
 from .render import render_injection
@@ -59,11 +61,10 @@ __all__ = [
     "floor_relevance",
     "injection_json",
     "last_task_text",
-    "latest_observations",
     "main",
-    "peer_changes",
     "project_dir_for",
     "run",
+    "stale_reads",
     "strongest_invalidations",
     "target_resource",
 ]
@@ -131,26 +132,6 @@ def action_for_payload(payload: dict[str, Any]) -> ActionKind | None:
         return None
 
 
-def latest_observations(observations: Sequence[Observation]) -> list[Observation]:
-    """One observation per resource, the most recent read.
-
-    ``EventStore.observations`` deliberately returns two rows when a resource was read at two
-    revisions: the later read is the Refresh that closed the earlier invalidation. A consumer
-    that does not collapse them can classify a change against the *superseded* read and
-    report a staleness the agent has already resolved -- a false alarm at full severity, and
-    the false-alarm rate is what decides whether these warnings keep being read.
-
-    Collapsed by observation time rather than row order, so it does not depend on the store's
-    ``ORDER BY``.
-    """
-    newest: dict[str, Observation] = {}
-    for observation in observations:
-        current = newest.get(observation.resource.path)
-        if current is None or observation.at >= current.at:
-            newest[observation.resource.path] = observation
-    return list(newest.values())
-
-
 def strongest_invalidations(
     relevance_module: Any, observations: Sequence[Observation], changes: Sequence[Any]
 ) -> list[Invalidation]:
@@ -180,34 +161,97 @@ def strongest_invalidations(
     return found
 
 
-def peer_changes(events: Sequence[Any], changes: Sequence[Change], agent_key: str) -> list[Change]:
-    """Name the writer where a hook saw the write, and drop the agent's own writes.
+def stale_reads(
+    config: Config,
+    events: Sequence[Any],
+    repo_root: str,
+    agent_key: str,
+    now: datetime,
+) -> tuple[list[Observation], list[Change], list[Invalidation]]:
+    """What the agent still relies on, what changed in the repository, and what that undoes.
 
-    git knows what a file holds now, never who wrote it. A hook ``CHANGE`` event knows both,
-    so the two are joined on path and content: the name is used only when the bytes on disk
-    are exactly the bytes that agent left there. Anything else stays unattributed.
+    git knows what a file holds now, never who wrote it. ``project_knowledge`` holds the rule
+    for whose change is whose; here it meets the files. A write the agent made on top of what
+    it knew is simply what it knows now, so it is no change at all.
+    """
+    from .. import gitscan, relevance
+    from ..core.state import project_knowledge, to_utc
+
+    horizon = to_utc(now).timestamp() - config.dependency_ttl_s
+    known = {
+        path: item
+        for path, item in project_knowledge(events, agent_key, repo_root).items()
+        if item.touched_at.timestamp() >= horizon
+    }
+    observations = [item.observation for item in known.values()]
+    lost = {path: item for path, item in known.items() if item.written_over and item.lost}
+
+    changes: list[Change] = []
+    for change in gitscan.changes_since(
+        config, repo_root, {path: item.observation.revision for path, item in known.items()}
+    ):
+        item = known.get(change.resource.path)
+        if change.resource.path in lost:
+            continue
+        changes.append(
+            dataclasses.replace(
+                change,
+                by=_writer_of(events, change.resource.path, change.after, agent_key),
+                # The content is not what the agent knew, so this came later, whatever date the
+                # file carries. A moved or restored file keeps its old one.
+                at=change.at if item is None else max(change.at, to_utc(item.observation.at)),
+            )
+        )
+    for path, item in lost.items():
+        changes.append(
+            Change(
+                resource=item.observation.resource,
+                before=item.observation.revision,
+                after=None if item.lost == ABSENT else item.lost,
+                at=item.touched_at,
+                by=_writer_of(events, path, item.lost, agent_key, before_own=True),
+            )
+        )
+
+    found = [
+        dataclasses.replace(
+            item, reason=f"{item.reason}; you have written over that since without reading it"
+        )
+        if item.resource.path in lost and item.change.resource.path == item.resource.path
+        else item
+        for item in strongest_invalidations(relevance, observations, changes)
+    ]
+    return observations, changes, found
+
+
+def _writer_of(
+    events: Sequence[Any],
+    path: str,
+    content: Revision | None,
+    agent_key: str,
+    *,
+    before_own: bool = False,
+) -> AgentIdentity | None:
+    """The peer whose hook saw it leave exactly this content, as the last recorded writer.
+
+    ``before_own`` looks past the agent's own writes, for content that it has written over.
+    The agent itself is never named: what reaches this point was not proven to be its own.
     """
     from ..core.state import decode_identity, decode_resource, decode_revision
     from ..events import EventKind
 
-    writers: dict[tuple[str, str], AgentIdentity] = {}
-    for event in events:
+    for event in reversed(events):
         if event.kind is not EventKind.CHANGE or not isinstance(event.payload, dict):
             continue
         by = decode_identity(event.payload.get("by"))
         resource = decode_resource(event.payload.get("resource"))
+        if by is None or resource is None or resource.path != path:
+            continue
+        if by.key == agent_key and before_own:
+            continue
         after = decode_revision(event.payload.get("after"))
-        if by is not None and resource is not None and after is not None:
-            writers[(resource.path, after.value)] = by
-
-    found: list[Change] = []
-    for change in changes:
-        by = writers.get((change.resource.path, change.after.value)) if change.after else None
-        if by is None:
-            found.append(change)
-        elif by.key != agent_key:
-            found.append(dataclasses.replace(change, by=by))
-    return found
+        return by if by.key != agent_key and after is not None and after == content else None
+    return None
 
 
 def collisions_for_agent(
@@ -337,16 +381,8 @@ def compute_check(
     moment = now or datetime.now(timezone.utc)
     store = core.open_store(config)
     try:
-        observations = latest_observations(
-            store.observations(identity.key, repo_root=repo_root, since_s=config.dependency_ttl_s)
-        )
-        known = {o.resource.path: o.revision for o in observations}
         events = list(store.read_since(0, repo_root=repo_root))
-        changes = peer_changes(
-            events, gitscan.changes_since(config, repo_root, known), identity.key
-        )
-
-        invalidations = strongest_invalidations(relevance, observations, changes)
+        _, changes, invalidations = stale_reads(config, events, repo_root, identity.key, moment)
 
         state = core.project_state(events, now=moment, config=config, repo_root=repo_root)
         intents = list(state.write_intents)

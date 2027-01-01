@@ -580,23 +580,27 @@ def test_the_base_is_not_stamped_at_pre_tool_use(
 
 
 def test_only_the_newest_read_of_a_resource_is_used() -> None:
-    """The store returns two rows when a resource was read at two revisions -- the later read
-    is the Refresh. Classifying against the superseded one reports a staleness the agent has
-    already resolved: a false alarm at full severity."""
+    """A later read is the Refresh. Classifying against the superseded one reports a staleness
+    the agent has already resolved: a false alarm at full severity. The newest counts even when
+    the hooks of parallel calls were stored in the wrong order."""
     from datetime import timedelta
 
-    from conftest import T0, make_observation, make_resource, make_revision
-    from sincelast.cli import hook
+    from conftest import REPO, T0, make_event, make_observation, make_resource, make_revision
+    from sincelast.core.state import project_knowledge
+    from sincelast.events import EventKind
 
     old = make_observation(revision=make_revision("v1"), at=T0)
     new = make_observation(revision=make_revision("v2"), at=T0 + timedelta(minutes=5))
     other = make_observation(resource=make_resource("src/cache.ts"), at=T0)
 
     for order in ([old, new, other], [new, old, other], [other, new, old]):
-        collapsed = hook.latest_observations(order)
-        assert len(collapsed) == 2
-        by_path = {o.resource.path: o for o in collapsed}
-        assert by_path["src/auth.ts"].revision == make_revision("v2")
+        events = [
+            make_event(EventKind.OBSERVE, payload=o.to_json(), idempotency_key=str(n))
+            for n, o in enumerate(order)
+        ]
+        known = project_knowledge(events, old.agent.key, REPO)
+        assert len(known) == 2
+        assert known["src/auth.ts"].observation.revision == make_revision("v2")
 
 
 def test_a_collision_between_two_other_agents_is_not_reported() -> None:

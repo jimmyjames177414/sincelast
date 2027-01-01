@@ -184,7 +184,8 @@ running inside a hook.
 
 ### `observations(agent_key, *, repo_root, since_s)`
 
-The agent's live read dependencies. `since_s` is the dependency TTL -- pass
+The agent's live read dependencies, as `status` lists them. `check`, `diff` and the hook ask
+`state.project_knowledge` instead, which also follows the agent's own writes. `since_s` is the dependency TTL -- pass
 `config.dependency_ttl_s`. An observation from four hours ago is history, not something the
 agent is still reasoning from.
 
@@ -225,8 +226,7 @@ is *provably* gone. That is scenario S5: an agent declares a write intent, its t
 closed, and without a liveness check the claim blocks a live agent for the rest of the TTL.
 Provably is the operative word -- an intent whose liveness cannot be determined is kept, and
 the TTL remains its bound. An intent also ends when the hook has seen that agent's own write
-land (`PostToolUse` on `Edit` and `Write`; an intent by `MultiEdit` or `NotebookEdit` runs until
-its TTL).
+land.
 
 ### `next_token(scope)`
 

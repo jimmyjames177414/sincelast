@@ -278,7 +278,8 @@ def test_install_prints_one_settings_block_and_every_hook_in_it() -> None:
     _, as_json, _ = run("--json", "install")
     assert json.loads(as_json)["settings"] == settings
     (post,) = settings["hooks"]["PostToolUse"]
-    assert set(post["matcher"].split("|")) == {"Read", "Grep", "Glob", "Edit", "Write"}
+    writes = {"Edit", "MultiEdit", "NotebookEdit", "Write"}
+    assert set(post["matcher"].split("|")) == {"Read", "Grep", "Glob", *writes}
 
 
 def test_install_never_registers_a_wildcard_matcher() -> None:

@@ -80,7 +80,8 @@
           "enum": [
             "content",
             "blob",
-            "commit"
+            "commit",
+            "absent"
           ]
         }
       }
@@ -344,6 +345,14 @@
             "string",
             "null"
           ]
+        },
+        "before": {
+          "description": "What the write is about to replace. kind is absent when there is no file. Missing when it could not be read.",
+          "$ref": "#/$defs/revision"
+        },
+        "before_text": {
+          "description": "Hash of the same content with plain line ends, to compare with what the tool reports.",
+          "type": "string"
         }
       }
     },

@@ -20,6 +20,7 @@ clock. The one exception is documented on ``_at_of``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ from typing import Any
 from ..config import Config
 from ..events import Event, EventKind
 from ..identity import AgentIdentity, content_revision, path_key, resource_key
-from ..model import ObservationKind, Source
+from ..model import ABSENT, ObservationKind, Source
 from .hookspec import (
     READ_TOOLS,
     SHELL_TOOLS,
@@ -53,10 +54,9 @@ __all__ = [
 PROVIDER = "claude"
 
 SEARCH_TOOLS = ("Grep", "Glob")
-POST_WRITE_TOOLS = ("Edit", "Write")
-"""Tools whose ``PostToolUse`` is translated to a CHANGE. Narrower than ``WRITE_TOOLS`` on
-purpose: git is authoritative for changes, so a missed hook-side CHANGE costs attribution,
-not detection. Widening this is a decision for the principal, not for this layer."""
+POST_WRITE_TOOLS = WRITE_TOOLS
+"""Tools whose ``PostToolUse`` is translated to a CHANGE. All of them: git is authoritative for
+changes, but only this event can tell an agent's own write from a peer's."""
 
 MAX_HASH_BYTES = 32 * 1024 * 1024
 """A file larger than this is not hashed. Source files are kilobytes; stalling a hook on a
@@ -275,6 +275,11 @@ def revision_of(absolute_path: str) -> dict[str, str] | None:
     Never a commit sha: the stale-context problem lives almost entirely in the working tree,
     and a dirty tree has no commit that describes it.
     """
+    data = _read_bytes(absolute_path)
+    return None if data is None else {"value": content_revision(data), "kind": "content"}
+
+
+def _read_bytes(absolute_path: str) -> bytes | None:
     try:
         if os.path.getsize(absolute_path) > MAX_HASH_BYTES:
             return None
@@ -282,9 +287,33 @@ def revision_of(absolute_path: str) -> dict[str, str] | None:
             data = handle.read(MAX_HASH_BYTES + 1)
     except OSError:
         return None
-    if len(data) > MAX_HASH_BYTES:
-        return None
-    return {"value": content_revision(data), "kind": "content"}
+    return data if len(data) <= MAX_HASH_BYTES else None
+
+
+def _text_revision(text: str) -> str:
+    """Revision of a text as Claude Code reports it: plain line ends, no byte order mark."""
+    plain = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    return content_revision(plain.encode("utf-8", "surrogatepass"))
+
+
+def _content_before(absolute_path: str) -> dict[str, Any]:
+    """What a write is about to replace: the ``before`` fields of its intent.
+
+    Empty when it cannot be read. "There is no file" is an answer and is recorded as one.
+    """
+    data = _read_bytes(absolute_path)
+    if data is None:
+        try:
+            os.stat(absolute_path)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"before": ABSENT.to_json()}
+        except OSError:
+            pass
+        return {}
+    found: dict[str, Any] = {"before": {"value": content_revision(data), "kind": "content"}}
+    with contextlib.suppress(UnicodeDecodeError):  # only a text can be compared with a text
+        found["before_text"] = _text_revision(data.decode("utf-8"))
+    return found
 
 
 def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any]:
@@ -323,6 +352,10 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
             revisions[candidate] = revision
     if revisions:
         enriched["revisions"] = revisions
+    if payload.get("hook_event_name") == "PreToolUse" and payload.get("tool_name") in WRITE_TOOLS:
+        written = _first_path(tool_input, _READ_PATH_KEYS)
+        if written is not None:
+            enriched["content_before"] = _content_before(written)
     return enriched
 
 
@@ -551,15 +584,22 @@ def _write_events(
         body["source"] = Source.DECLARED.value
         body["ttl_s"] = config.write_intent_ttl_s
         body["note"] = f"{tool_name} declared at PreToolUse"
+        before = payload.get("content_before")
+        if isinstance(before, dict):
+            body.update(before)
     else:
         # `change` payloads are free-form; this follows Change.to_json() so a reader needs no
         # second shape. `before` is unknowable after the fact and `after` only exists when the
         # payload was enriched -- git supplies both authoritatively. What the hook adds that
-        # git cannot is `by`: which agent did it.
+        # git cannot is `by`, which agent did it, and `replaced_text`, what it did it to.
         body["source"] = Source.HOOK.value
         body["by"] = agent.to_json()
         body["before"] = None
         body["after"] = _revision_json(payload, target)
+        response = payload.get("tool_response")
+        replaced = response.get("originalFile") if isinstance(response, dict) else None
+        if isinstance(replaced, str):
+            body["replaced_text"] = _text_revision(replaced)
     return [
         _event(
             kind,
