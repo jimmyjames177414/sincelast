@@ -25,6 +25,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -346,6 +347,16 @@ def verify_hooks(config: Config, project_dir: str) -> tuple[bool, list[str]]:
     notes.append(f"INSTALLED: {len(found)} hook(s) in {where} for {', '.join(events_registered)}")
     notes.extend(problems)
 
+    missing = _missing_from(found, config)
+    if missing:
+        notes.append(
+            f"OUT OF DATE: these hooks are from an older version and do not cover "
+            f"{'; '.join(missing)}. Without that, check can hold an agent's own edits against it "
+            "and cannot name who wrote a file. Run `sincelast install` and replace the old "
+            "sincelast entries with the block it prints."
+        )
+        return False, notes
+
     if not evidence:
         notes.append(
             "NOT FIRING: no hook has ever been observed for this project. Registration is "
@@ -410,6 +421,38 @@ def verify_hooks(config: Config, project_dir: str) -> tuple[bool, list[str]]:
         return False, notes
 
     return _verify_read_capture(evidence, seen_map, notes)
+
+
+def _missing_from(found: Sequence[_Registered], config: Config) -> list[str]:
+    """The tool calls this version needs to see and the installed hooks let pass.
+
+    Only calls that carry a tool are compared. The other events make an answer richer, not
+    truer, and a user may have left them out on purpose.
+    """
+    missing: list[str] = []
+    for needed in registrations(config):
+        if needed.matcher is None:
+            continue
+        installed = [reg.matcher for reg in found if reg.event == needed.event]
+        tools = [
+            tool
+            for tool in needed.matcher.split("|")
+            if not any(_matches(matcher, tool) for matcher in installed)
+        ]
+        if tools:
+            missing.append(f"{needed.event} for {', '.join(tools)}")
+    return missing
+
+
+def _matches(matcher: str | None, tool: str) -> bool:
+    """Whether a registered matcher covers a tool. A wildcard does on paper; that it may still
+    produce nothing is reported on its own, and the observed events decide."""
+    if matcher is None or matcher.strip() in {"", "*", "**"}:
+        return True
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return False
 
 
 def _verify_read_capture(
