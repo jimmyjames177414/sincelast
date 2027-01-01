@@ -176,6 +176,25 @@ def test_an_unknown_permission_decision_is_refused() -> None:
 # --------------------------------------------------------------- enrichment
 
 
+def test_files_go_by_the_repository_not_by_the_folder_of_the_agent(tmp_path: Path) -> None:
+    main, tree = tmp_path / "web-api", tmp_path / "web-api" / ".worktrees" / "fix"
+    for root in (main, tree):
+        (root / "src").mkdir(parents=True)
+        (root / ".git").mkdir()
+        (root / "src" / "a.ts").write_text("x")
+
+    def filed(cwd: Path, target: Path) -> list[str]:
+        payload = {"cwd": str(cwd), "tool_name": "Read", "tool_input": {"file_path": str(target)}}
+        roots = enrich_payload(payload)["repo_roots"]
+        return [path_key(root) for root in roots if target.is_relative_to(root)]
+
+    assert filed(main / "src", main / "src" / "a.ts") == [path_key(main)]
+    assert filed(tree / "src", tree / "src" / "a.ts") == [path_key(tree)]
+    assert filed(tree / "src", main / "src" / "a.ts") == [path_key(main)]
+    # from a folder beside it, the worktree's own root is known and comes first
+    assert max(filed(main / "src", tree / "src" / "a.ts"), key=len) == path_key(tree)
+
+
 def test_discover_repo_root_walks_up_to_the_git_directory(tmp_path: Path) -> None:
     root = tmp_path / "web-api"
     (root / ".git").mkdir(parents=True)

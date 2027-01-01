@@ -68,7 +68,7 @@ MAX_SEARCH_RESOURCES = 50
 """A Grep can match hundreds of files. Reads dominate volume by orders of magnitude and a
 search is the weakest evidence there is, so the tail is counted rather than stored."""
 
-_ROOT_KEYS = ("repo_roots", "repo_root", "cwd")
+_ROOT_KEYS = ("repo_roots", "repo_root")
 _READ_PATH_KEYS = ("file_path", "notebook_path", "filePath", "notebookPath")
 _SEARCH_SCOPE_KEYS = ("path", "search_path", "directory")
 _TIME_KEYS = ("timestamp", "at", "time", "event_time")
@@ -190,8 +190,8 @@ def _at_of(payload: dict[str, Any], now: datetime | None) -> datetime | None:
 def _candidate_roots(payload: dict[str, Any]) -> list[str]:
     """Every root this payload lets us know about, most specific first.
 
-    ``cwd`` is in the list, and that is the whole of its authority: it is a candidate that
-    can *contain* a target, never a key a target is filed under.
+    ``cwd`` is in the list only while no known root holds it. An agent that works in a
+    subfolder is in the same repository as its peers, and its files go by the same names.
     """
     roots: list[str] = []
     for key in _ROOT_KEYS:
@@ -201,6 +201,9 @@ def _candidate_roots(payload: dict[str, Any]) -> list[str]:
                 roots.append(value)
         elif isinstance(value, (list, tuple)):
             roots.extend(item for item in value if isinstance(item, str) and item.strip())
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip() and not _inside(cwd, roots):
+        roots.append(cwd)
     seen: set[str] = set()
     unique: list[str] = []
     for root in roots:
@@ -210,6 +213,10 @@ def _candidate_roots(payload: dict[str, Any]) -> list[str]:
         seen.add(canonical)
         unique.append(root)
     return sorted(unique, key=lambda r: len(path_key(r)), reverse=True)
+
+
+def _inside(path: str, roots: list[str]) -> bool:
+    return any(resource_key(root, path) is not None for root in roots)
 
 
 def _resolve(payload: dict[str, Any], absolute_path: str) -> tuple[str, str] | None:
@@ -327,15 +334,19 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
     enriched = dict(payload)
     enriched.setdefault("timestamp", (at or datetime.now(timezone.utc)).isoformat())
 
-    known = list(_candidate_roots(payload))
+    known = _candidate_roots(payload)
     tool_input = payload.get("tool_input")
     target = _first_path(tool_input, _READ_PATH_KEYS) or _first_path(tool_input, _SEARCH_SCOPE_KEYS)
-    for candidate in [c for c in (target, payload.get("cwd")) if isinstance(c, str) and c.strip()]:
-        if any(resource_key(root, candidate) is not None for root in known):
-            continue
-        root = discover_repo_root(candidate)
+    if target is not None and not _inside(target, known):
+        root = discover_repo_root(target)
         if root:
             known.append(root)
+    cwd = _opt_str(payload.get("cwd"))
+    home = discover_repo_root(cwd) if cwd else None
+    if cwd and home:  # the repository, not the folder in it where the agent happens to stand
+        known = [root for root in known if path_key(root) != path_key(cwd)]
+        if home not in map(path_key, known):
+            known.append(home)
     if known:
         enriched["repo_roots"] = known
 
@@ -350,9 +361,8 @@ def enrich_payload(payload: dict[str, Any], *, at: datetime | None = None) -> di
         written = _first_path(tool_input, _READ_PATH_KEYS)
         if written is not None:
             enriched["content_before"] = _content_before(written)
-    cwd = payload.get("cwd")
-    if payload.get("tool_name") in SHELL_TOOLS and isinstance(cwd, str) and cwd.strip():
-        enriched["tree"] = discover_repo_root(cwd)
+    if payload.get("tool_name") in SHELL_TOOLS and cwd:
+        enriched["tree"] = home
     return enriched
 
 

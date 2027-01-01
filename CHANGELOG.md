@@ -24,6 +24,8 @@ write has finished. With the old entries `check` holds an agent's own edits agai
 
 ### Fixed
 
+- An agent that works in a subfolder of the repository (`cd src`) is told about a peer's change
+  like one in the root. Its files were filed under the subfolder, so nobody else's matched them.
 - A changed base commit is still noticed when the agent has worked on one commit for over two
   hours, and a move back to an earlier commit no longer leaves a warning that stays.
 - Windows: no more Ctrl-C in the console without `psutil`, and `check` finds the events of a

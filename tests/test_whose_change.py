@@ -36,6 +36,7 @@ class Shop:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.folder = ""  # where in the repository the agents stand
         self.calls = 0
 
     def fire(
@@ -43,7 +44,7 @@ class Shop:
     ) -> str:
         payload = {
             "session_id": who,
-            "cwd": str(self.root),
+            "cwd": str(self.root / self.folder),
             "hook_event_name": event,
             "tool_name": tool,
             "tool_use_id": f"t{self.calls}",
@@ -313,6 +314,31 @@ def test_of_two_peers_the_last_one_is_named(shop: Shop) -> None:
     shop.script("B's")
     _, (found,) = shop.found()
     assert found["change"]["by"] is None
+
+
+# ------------------------------------------------------------------ an agent in a subfolder
+
+
+@pytest.mark.parametrize("folder", ["src", "docs"])
+def test_an_agent_in_a_subfolder_is_told_like_one_in_the_root(shop: Shop, folder: str) -> None:
+    (shop.root / "docs").mkdir()
+    shop.folder = folder
+    shop.read("A")
+    shop.folder = ""
+    shop.write("B", "peer")
+    shop.folder = folder
+    assert "src/auth.ts" in shop.commit("A")
+    code, (found,) = shop.found()
+    assert code == main_module.EXIT_ATTENTION
+    assert found["change"]["resource"]["path"] == AUTH
+    assert found["change"]["by"]["session_id"] == "B"
+
+
+def test_the_own_write_in_a_subfolder_is_left_out_like_one_in_the_root(shop: Shop) -> None:
+    shop.folder = "src"
+    shop.read("A")
+    shop.write("A", "mine")
+    assert shop.found() == (main_module.EXIT_OK, [])
 
 
 # ------------------------------------------------------------------ a log of an older version
