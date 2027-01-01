@@ -399,7 +399,10 @@ def _observe_event(agent: Any, path: str, *, key: str, repo_root: str | None = N
     from conftest import REPO, make_observation, make_resource
 
     root = path_key(repo_root or REPO)  # the form the CLI looks up; not REPO on Windows
-    observation = make_observation(agent=agent, resource=make_resource(path, repo_root=root))
+    # Stamped now: a read from the fixture epoch is history, not a live one.
+    observation = make_observation(
+        agent=agent, resource=make_resource(path, repo_root=root), at=datetime.now(timezone.utc)
+    )
     return Event(
         kind=EventKind.OBSERVE,
         at=observation.at,
@@ -600,6 +603,109 @@ def test_a_check_with_only_tracked_reads_is_still_an_all_clear(git_repo: Path) -
     _fire(git_repo, "sess-A", "PreToolUse", "Bash", "t2", command="npm test 2>&1 | tail -5")
     code, out, _ = run("check", "--repo", str(git_repo))
     assert code == main_module.EXIT_OK, out
+
+
+def _hours_pass(hours: float) -> None:
+    """Make everything in the log that much older."""
+    import contextlib
+    import sqlite3
+    from datetime import timedelta
+
+    from sincelast.config import Config
+
+    with contextlib.closing(sqlite3.connect(Config().state_dir / "events.db")) as db, db:
+        rows = db.execute("SELECT seq, at, payload FROM events").fetchall()
+        for seq, at, raw in rows:
+            older = datetime.fromisoformat(at) - timedelta(hours=hours)
+            payload = json.loads(raw)
+            if "at" in payload:
+                payload["at"] = older.isoformat()
+            db.execute(
+                "UPDATE events SET at = ?, at_epoch = ?, payload = ? WHERE seq = ?",
+                (older.isoformat(), older.timestamp(), json.dumps(payload), seq),
+            )
+
+
+@requires_git
+def test_a_look_at_a_file_outside_the_repository_changes_nothing(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    auth = str(git_repo / "src" / "auth.ts")
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "t1", file_path=auth)
+    outside = (tmp_path / "test-output.txt").as_posix()
+    _fire(git_repo, "sess-A", "PreToolUse", "Bash", "t2", command=f"tail -5 {outside}")
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_OK, out
+
+
+@requires_git
+def test_whoever_commits_the_next_day_is_not_stopped(git_repo: Path) -> None:
+    for who in ("sess-A", "sess-B"):
+        auth = str(git_repo / "src" / "auth.ts")
+        _fire(git_repo, who, "PostToolUse", "Read", f"r{who}", file_path=auth)
+        _fire(git_repo, who, "PreToolUse", "Bash", f"c{who}", command="cat src/cache.ts")
+    _hours_pass(20)
+    _fire(git_repo, "sess-C", "SessionStart", "", "s1")
+    (git_repo / "src" / "auth.ts").write_text("// the person's own work\n")
+
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_OK, out
+    assert "NOTHING TO COMPARE" in out and "COHERENT" not in out
+    assert "read nothing in the last 120 minutes" in out
+
+
+@requires_git
+def test_old_reads_of_an_agent_at_work_are_a_doubt_only_when_the_files_changed(
+    git_repo: Path,
+) -> None:
+    auth = str(git_repo / "src" / "auth.ts")
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=auth)
+    _hours_pass(3)
+    _fire(git_repo, "sess-A", "PreToolUse", "Bash", "c1", command="git commit -m x")
+    assert run("check", "--repo", str(git_repo))[0] == main_module.EXIT_OK
+
+    (git_repo / "src" / "auth.ts").write_text("// a peer's version\n")
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_UNVERIFIED
+    assert "src/auth.ts" in out
+
+
+@requires_git
+def test_an_agent_that_only_used_the_shell_is_not_hidden_by_one_that_left(git_repo: Path) -> None:
+    auth = str(git_repo / "src" / "auth.ts")
+    _fire(git_repo, "sess-A", "PostToolUse", "Read", "r1", file_path=auth)
+    _hours_pass(20)
+    _fire(git_repo, "sess-B", "PreToolUse", "Bash", "c1", command="cat src/auth.ts")
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_UNVERIFIED
+    assert "claude/sess-B" in out
+
+
+@requires_git
+def test_the_base_commit_stays_known_however_long_the_agent_works_on_it(git_repo: Path) -> None:
+    from conftest import _git
+
+    def base_moved() -> bool:
+        return "the repository base moved" in " ".join(run("diff", "-C", str(git_repo))[1].split())
+
+    def read(use: str) -> None:
+        target = str(git_repo / "src" / "auth.ts")
+        _fire(git_repo, "sess-A", "PostToolUse", "Read", use, file_path=target)
+
+    read("r1")
+    _hours_pass(3)
+    read("r2")
+    code, out, _ = run("check", "--repo", str(git_repo))
+    assert code == main_module.EXIT_OK, out
+
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "a peer's commit")
+    assert base_moved()
+    read("r3")
+    assert not base_moved()
+    _git(git_repo, "reset", "-q", "--hard", "HEAD~1")
+    assert base_moved()
+    read("r4")
+    assert not base_moved(), "the agent has read since it moved back"
 
 
 def test_events_of_a_folder_without_git_are_found_under_another_spelling(tmp_path: Path) -> None:

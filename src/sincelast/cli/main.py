@@ -197,7 +197,26 @@ def _identities(events: Sequence[Event]) -> dict[str, AgentIdentity]:
     return found
 
 
-def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
+_TOOL_EVENTS = frozenset(
+    {EventKind.OBSERVE, EventKind.REFRESH, EventKind.CHANGE, EventKind.WRITE_INTENT, EventKind.NOTE}
+)
+
+
+def _is_base(event: Event) -> bool:
+    """The stamp of the base commit, which every hook leaves. Not something the agent read."""
+    from ..gitscan import REPO_RESOURCE_PATH
+
+    resource = event.payload.get("resource")
+    return isinstance(resource, dict) and resource.get("path") == REPO_RESOURCE_PATH
+
+
+def _is_shell_read(event: Event) -> bool:
+    from ..providers.claude import SHELL_READ
+
+    return event.kind is EventKind.NOTE and event.payload.get("action") == SHELL_READ
+
+
+def _pick_agent(config: Config, events: Sequence[Event]) -> tuple[str, list[str]]:
     """Whose coherence to report on, and what to warn about the choice.
 
     The CLI is not an agent, so ``check`` and ``diff`` have to answer on someone's behalf.
@@ -206,61 +225,89 @@ def _pick_agent(events: Sequence[Event]) -> tuple[str, list[str]]:
     confident COHERENT that means only "this agent never looked at anything". That is the
     exact failure the degraded field exists to prevent, and it is silent unless the choice
     is made deliberately.
-    """
-    reads: dict[str, datetime] = {}
-    for event in events:
-        if event.kind in (EventKind.OBSERVE, EventKind.REFRESH) and event.agent_key:
-            reads[event.agent_key] = max(reads.get(event.agent_key, event.at), event.at)
 
-    ordered = sorted(reads.items(), key=lambda item: item[1])
-    if not ordered:
-        keys = _agent_keys(events)
+    Only live reads make the choice a doubtful one. Agents that left yesterday do not.
+    """
+    since = _now().timestamp() - config.dependency_ttl_s
+    acted = [e for e in events if e.kind in _TOOL_EVENTS and not _is_base(e)]
+    reads = [
+        e for e in acted if e.kind in (EventKind.OBSERVE, EventKind.REFRESH) or _is_shell_read(e)
+    ]
+    live = _agent_keys([e for e in reads if e.at.timestamp() >= since])
+    if not live:
+        recent = [e for e in acted if e.at.timestamp() >= since]
+        keys = _agent_keys(recent) or _agent_keys(reads) or _agent_keys(events)
         return (keys[-1] if keys else ""), []
 
-    chosen = ordered[-1][0]
-    if len(ordered) == 1:
+    chosen = live[-1]
+    if len(live) == 1:
         return chosen, []
-    others = len(ordered) - 1
     return chosen, [
-        f"{others + 1} agents have live reads here; this answers for {chosen}. "
+        f"{len(live)} agents have live reads here; this answers for {chosen}. "
         "Pass --agent to name a different one."
     ]
 
 
 def _unseen_reads(
-    config: Config, agent_key: str, observations: Sequence[Observation], events: Sequence[Event]
-) -> list[str]:
-    """Why an empty answer for this agent would not be an all-clear.
+    config: Config,
+    repo_root: str,
+    agent_key: str,
+    observations: Sequence[Observation],
+    events: Sequence[Event],
+) -> tuple[list[str], list[str]]:
+    """Why an empty answer for this agent would not be an all-clear, and what to say beside it.
 
     Reads are only visible through the Read, Grep and Glob tools. An agent that opened its
     files with ``cat`` leaves nothing to compare, and "nothing to compare" must not come out
     as COHERENT.
+
+    Reads that are merely too old are no doubt by themselves. When the agent is gone they
+    concern nobody, and whoever commits the next day is not stopped. When it is still at work
+    the old reads are looked at after all: only if one of those files has changed is there
+    something to doubt.
     """
     from .. import gitscan
-    from ..providers.claude import SHELL_READ
+    from ..core.state import project_knowledge
 
     reasons: list[str] = []
-    if all(o.resource.path == gitscan.REPO_RESOURCE_PATH for o in observations):
-        reasons.append(
-            f"no file read was recorded for this agent in the last {config.dependency_ttl_s / 60:g} "
-            "minutes, so there is nothing to compare against"
-        )
+    notes: list[str] = []
+    minutes = f"{config.dependency_ttl_s / 60:g} minutes"
     since = _now().timestamp() - config.dependency_ttl_s
-    readers = [
-        str(event.payload.get("detail"))
-        for event in events
-        if event.kind is EventKind.NOTE
-        and event.agent_key == agent_key
-        and event.payload.get("action") == SHELL_READ
-        and event.at.timestamp() >= since
-    ]
+    recent = [e for e in events if e.agent_key == agent_key and e.at.timestamp() >= since]
+    if all(o.resource.path == gitscan.REPO_RESOURCE_PATH for o in observations):
+        old = {
+            path: item.observation.revision
+            for path, item in project_knowledge(events, agent_key, repo_root).items()
+            if path != gitscan.REPO_RESOURCE_PATH
+        }
+        changed = [
+            change.resource.path
+            for change in (gitscan.changes_since(config, repo_root, old) if old and recent else [])
+            if change.resource.path in old
+        ]
+        if not old:
+            reasons.append(
+                f"no file read was recorded for this agent in the last {minutes}, so there is "
+                "nothing to compare against"
+            )
+        elif changed:
+            reasons.append(
+                f"this agent is at work and last read {', '.join(changed[:3])}"
+                f"{' and others' if changed[3:] else ''} more than {minutes} ago; changed since"
+            )
+        else:
+            notes.append(
+                f"This agent read nothing in the last {minutes}, and older reads do not count."
+            )
+    readers = sorted({str(e.payload.get("detail")) for e in recent if _is_shell_read(e)})
     if readers:
+        count = sum(1 for e in recent if _is_shell_read(e))
         reasons.append(
-            f"this agent also read files in the shell ({len(readers)}x: "
-            f"{', '.join(sorted(set(readers)))}). Only the Read, Grep and Glob tools are "
-            "tracked, so a change to those files is not reported here."
+            f"this agent also read files in the shell ({count}x: {', '.join(readers)}). Only the "
+            "Read, Grep and Glob tools are tracked, so a change to those files is not reported "
+            "here."
         )
-    return reasons
+    return reasons, notes
 
 
 def _live_check(
@@ -280,7 +327,7 @@ def _live_check(
     if requested:
         agent_key = str(requested)
     else:
-        agent_key, ambiguity = _pick_agent(events)
+        agent_key, ambiguity = _pick_agent(config, events)
         degraded.extend(ambiguity)
     if not agent_key:
         degraded.append(
@@ -309,7 +356,8 @@ def _live_check(
             config, events, repo_root, agent_key, moment
         )
         known = {o.resource.path for o in observations}
-        degraded.extend(_unseen_reads(config, agent_key, observations, events))
+        reasons, notes = _unseen_reads(config, repo_root, agent_key, observations, events)
+        degraded.extend(reasons)
         if observations and gitscan.REPO_RESOURCE_PATH not in known:
             degraded.append(
                 "no base commit has been recorded for this agent, so a `git checkout` or "
@@ -338,7 +386,7 @@ def _live_check(
                 f"{len(state.decisions)} active decision(s) were not checked: this agent holds "
                 "no live write intent, so there is no resource to scope them against."
             )
-        return relevance.build_check(
+        check: CoherenceCheck = relevance.build_check(
             agent=identity,
             action=action,
             invalidations=invalidations,
@@ -350,6 +398,7 @@ def _live_check(
             max_shown=_limit(args),
             min_relevance=hook_module.floor_relevance(config),
         )
+        return dataclasses.replace(check, notes=tuple(notes))
     except Exception as exc:
         degraded.append(f"the coherence engine could not answer ({_why(exc)})")
         return CoherenceCheck(agent=identity, action=action, at=_now(), degraded=tuple(degraded))

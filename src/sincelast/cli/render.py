@@ -130,7 +130,7 @@ def _headline(check: CoherenceCheck) -> str:
         return "NEEDS ATTENTION"
     if check.degraded:
         return "UNVERIFIED"
-    return "COHERENT"
+    return "NOTHING TO COMPARE" if check.notes else "COHERENT"
 
 
 def _headline_color(check: CoherenceCheck) -> str:
@@ -165,9 +165,10 @@ def _suppressed_line(check: CoherenceCheck) -> str:
 
 
 def _degraded_lines(check: CoherenceCheck, *, color: bool) -> list[str]:
+    lines = [line for note in check.notes for line in ["", *_wrap(note, "  ")]]
     if not check.degraded:
-        return []
-    lines = ["", "  " + _paint("DEGRADED", _YELLOW, color=color)]
+        return lines
+    lines += ["", "  " + _paint("DEGRADED", _YELLOW, color=color)]
     for reason in check.degraded:
         lines.extend(_wrap(reason, "  - ", "    "))
     return lines

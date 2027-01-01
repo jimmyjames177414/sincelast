@@ -181,7 +181,8 @@ def stale_reads(
     known = {
         path: item
         for path, item in project_knowledge(events, agent_key, repo_root).items()
-        if item.touched_at.timestamp() >= horizon
+        # The base is stamped once for each commit, so its age says nothing.
+        if item.touched_at.timestamp() >= horizon or path == gitscan.REPO_RESOURCE_PATH
     }
     observations = [item.observation for item in known.values()]
     lost = {path: item for path, item in known.items() if item.written_over and item.lost}
@@ -476,8 +477,8 @@ def _record_base(config: Config, payload: dict[str, Any]) -> None:
 
     **Capture only, never at PreToolUse.** Stamping the base immediately before a check would
     overwrite the baseline with the very value it is about to be compared against, and the
-    alarm could never fire. The idempotency key is per (agent, base), so repeated hooks at
-    one base collapse and a genuine move records a new row.
+    alarm could never fire. Written only when it is not the base recorded last, so repeated
+    hooks at one base leave one row and every genuine move, a move back included, a new one.
     """
     from .. import core, gitscan, providers
     from ..events import Event, EventKind
@@ -509,11 +510,17 @@ def _record_base(config: Config, payload: dict[str, Any]) -> None:
         agent_key=identity.key,
         repo_root=root,
         payload=observation.to_json(),
-        idempotency_key=f"observe:base:{identity.key}:{revision.value}",
+        idempotency_key=f"observe:base:{identity.key}:{revision.value}:{at.isoformat()}",
     )
     store = core.open_store(config)
     try:
-        store.append([event])
+        bases = [
+            read
+            for read in store.observations(identity.key, repo_root=root, since_s=at.timestamp())
+            if read.resource.path == resource.path
+        ]
+        if not bases or bases[-1].revision != revision:
+            store.append([event])
     finally:
         with contextlib.suppress(Exception):
             store.close()

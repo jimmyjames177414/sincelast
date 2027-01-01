@@ -388,6 +388,9 @@ class CoherenceCheck:
     degraded: tuple[str, ...] = ()
     """Reasons the answer may be incomplete -- hooks not firing, a provider with no read
     surface. A confident 'COHERENT' from a system that cannot see is the worst output."""
+    notes: tuple[str, ...] = ()
+    """Why there was nothing to compare, when that is no reason for doubt. Said, never counted
+    against the answer."""
 
     @property
     def coherent(self) -> bool:
@@ -409,4 +412,5 @@ class CoherenceCheck:
             "conflicts": [c.to_json() for c in self.conflicts],
             "suppressed": self.suppressed,
             "degraded": list(self.degraded),
+            "notes": list(self.notes),
         }
