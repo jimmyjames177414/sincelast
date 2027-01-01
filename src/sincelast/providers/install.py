@@ -27,6 +27,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,12 +153,24 @@ def record_hook_fired(
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
     return path
+
+
+def _replace(source: str, target: Path) -> None:
+    """``os.replace``, with a little patience: Windows refuses while another hook process still
+    has the target open to read it."""
+    for _ in range(5):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+    os.replace(source, target)
 
 
 # --------------------------------------------------------------------------- settings

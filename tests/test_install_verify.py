@@ -305,6 +305,23 @@ def test_evidence_accumulates_and_stays_readable(config: Config, project: Path) 
     assert not list(evidence_path(config, str(project)).parent.glob(".evidence-*"))
 
 
+def test_evidence_waits_for_another_process_that_has_it_open(
+    config: Config, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to replace a file that somebody is reading."""
+    real, refused = os.replace, [PermissionError(5, "Access is denied")] * 2
+
+    def replace(source: Any, target: Any) -> None:
+        if refused:
+            raise refused.pop()
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    record_hook_fired(config, str(project), "PostToolUse")
+    evidence = read_evidence(config, str(project))
+    assert evidence is not None and evidence["count"] == 1
+
+
 def test_evidence_is_keyed_per_project(config: Config, project: Path, tmp_path: Path) -> None:
     other = tmp_path / "billing"
     other.mkdir()
